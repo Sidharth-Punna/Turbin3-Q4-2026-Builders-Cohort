@@ -3,29 +3,33 @@ use anchor_spl::{
     associated_token::AssociatedToken,
     token::{mint_to, transfer, Mint, MintTo, Token, TokenAccount, Transfer},
 };
-use constant_product_curve::ConstantProduct;
 
-use crate::{error::AmmError, state::Config};
+use crate::{
+    constants::{CONFIG_SEED, LP_SEED},
+    error::AmmError,
+    math,
+    state::Config,
+};
 
 #[derive(Accounts)]
 pub struct Deposit<'info> {
     #[account(mut)]
     pub user: Signer<'info>,
-    pub mint_x: Account<'info, Mint>,
-    pub mint_y: Account<'info, Mint>,
+    pub mint_x: Box<Account<'info, Mint>>,
+    pub mint_y: Box<Account<'info, Mint>>,
     #[account(
         has_one = mint_x,
         has_one = mint_y,
-        seeds = [b"config", config.seed.to_le_bytes().as_ref()],
+        seeds = [CONFIG_SEED, config.seed.to_le_bytes().as_ref()],
         bump = config.config_bump,
     )]
-    pub config: Account<'info, Config>,
+    pub config: Box<Account<'info, Config>>,
     #[account(
         mut,
-        seeds = [b"lp", config.key().as_ref()],
+        seeds = [LP_SEED, config.key().as_ref()],
         bump = config.lp_bump,
     )]
-    pub mint_lp: Account<'info, Mint>,
+    pub mint_lp: Box<Account<'info, Mint>>,
     #[account(
         mut,
         associated_token::mint = mint_x,
@@ -56,7 +60,7 @@ pub struct Deposit<'info> {
         associated_token::mint = mint_lp,
         associated_token::authority = user,
     )]
-    pub user_lp: Account<'info, TokenAccount>,
+    pub user_lp: Box<Account<'info, TokenAccount>>,
     pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
     pub associated_token_program: Program<'info, AssociatedToken>,
@@ -72,36 +76,27 @@ impl<'info> Deposit<'info> {
         require!(!self.config.locked, AmmError::PoolLocked);
         require_neq!(amount, 0, AmmError::InvalidAmount);
 
-        let (x, y) =
-            if self.mint_lp.supply == 0 && self.vault_x.amount == 0 && self.vault_y.amount == 0 {
-                (max_x, max_y)
-            } else {
-                let amounts = ConstantProduct::xy_deposit_amounts_from_l(
-                    self.vault_x.amount,
-                    self.vault_y.amount,
-                    self.mint_lp.supply,
-                    amount,
-                    6,
-                )
-                .unwrap();
+        let (x, y) = if self.mint_lp.supply == 0 {
+            // The first deposit sets the price, so the user deposits exactly max_x and max_y.
+            require!(max_x > 0 && max_y > 0, AmmError::InvalidAmount);
+            (max_x, max_y)
+        } else {
+            let (x, y) = math::deposit_amounts(
+                self.vault_x.amount,
+                self.vault_y.amount,
+                self.mint_lp.supply,
+                amount,
+            )?;
+            require!(x <= max_x && y <= max_y, AmmError::SlippageExceeded);
+            (x, y)
+        };
 
-                require!(
-                    amounts.x <= max_x && amounts.y <= max_y,
-                    AmmError::SlippageExceeded
-                );
-
-                (amounts.x, amounts.y)
-            };
-
-        // deposit token x
         self.deposit_tokens(true, x)?;
-        // deposit token y
         self.deposit_tokens(false, y)?;
-        // mint lp tokens
         self.mint_lp_tokens(amount)
     }
 
-    pub fn deposit_tokens(&self, is_x: bool, amount: u64) -> Result<()> {
+    fn deposit_tokens(&self, is_x: bool, amount: u64) -> Result<()> {
         let (from, to) = match is_x {
             true => (
                 self.user_x.to_account_info(),
@@ -113,22 +108,19 @@ impl<'info> Deposit<'info> {
             ),
         };
 
-        let cpi_program = self.token_program.key();
-
         let cpi_accounts = Transfer {
             from,
             to,
             authority: self.user.to_account_info(),
         };
 
-        let ctx = CpiContext::new(cpi_program, cpi_accounts);
-
-        transfer(ctx, amount)
+        transfer(
+            CpiContext::new(self.token_program.key(), cpi_accounts),
+            amount,
+        )
     }
 
-    pub fn mint_lp_tokens(&self, amount: u64) -> Result<()> {
-        let cpi_program = self.token_program.key();
-
+    fn mint_lp_tokens(&self, amount: u64) -> Result<()> {
         let cpi_accounts = MintTo {
             mint: self.mint_lp.to_account_info(),
             to: self.user_lp.to_account_info(),
@@ -136,13 +128,14 @@ impl<'info> Deposit<'info> {
         };
 
         let signer_seeds: &[&[&[u8]]] = &[&[
-            b"config",
+            CONFIG_SEED,
             &self.config.seed.to_le_bytes(),
             &[self.config.config_bump],
         ]];
 
-        let ctx = CpiContext::new_with_signer(cpi_program, cpi_accounts, signer_seeds);
-
-        mint_to(ctx, amount)
+        mint_to(
+            CpiContext::new_with_signer(self.token_program.key(), cpi_accounts, signer_seeds),
+            amount,
+        )
     }
 }

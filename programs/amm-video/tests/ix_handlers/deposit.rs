@@ -1,65 +1,35 @@
 use {
+    super::{ata, Pool},
     anchor_lang::{
         solana_program::instruction::Instruction, system_program::ID as SYSTEM_PROGRAM_ID,
         InstructionData, ToAccountMetas,
     },
-    anchor_spl::associated_token::{self, ID as ASSOCIATED_TOKEN_PROGRAM_ID},
-    litesvm::LiteSVM,
-    litesvm_token::{spl_token::ID as TOKEN_PROGRAM_ID, CreateAssociatedTokenAccount, MintTo},
-    solana_keypair::Keypair,
+    anchor_spl::{
+        associated_token::ID as ASSOCIATED_TOKEN_PROGRAM_ID, token::ID as TOKEN_PROGRAM_ID,
+    },
     solana_pubkey::Pubkey,
-    solana_signer::Signer,
 };
 
-pub fn create_deposit_ix(
-    mut svm: &mut LiteSVM,
-    payer: &Keypair,
-    mint_x: Pubkey,
-    mint_y: Pubkey,
-    mint_lp: Pubkey,
-    config: Pubkey,
-    vault_x: Pubkey,
-    vault_y: Pubkey,
-) -> Instruction {
-    let user = payer.pubkey();
-
-    let user_x = CreateAssociatedTokenAccount::new(&mut svm, &payer, &mint_x)
-        .owner(&user)
-        .send()
-        .unwrap();
-    MintTo::new(&mut svm, &payer, &mint_x, &user_x, 1000000000)
-        .send()
-        .unwrap();
-
-    let user_y = CreateAssociatedTokenAccount::new(&mut svm, &payer, &mint_y)
-        .owner(&user)
-        .send()
-        .unwrap();
-    MintTo::new(&mut svm, &payer, &mint_y, &user_y, 1000000000)
-        .send()
-        .unwrap();
-
-    let user_lp = associated_token::get_associated_token_address(&user, &mint_lp);
-
+pub fn deposit_ix(pool: &Pool, user: &Pubkey, amount: u64, max_x: u64, max_y: u64) -> Instruction {
     Instruction::new_with_bytes(
         amm_video::id(),
         &amm_video::instruction::Deposit {
-            amount: 100_000_000,
-            max_x: 200_000_000,
-            max_y: 200_000_000,
+            amount,
+            max_x,
+            max_y,
         }
         .data(),
         amm_video::accounts::Deposit {
-            user,
-            mint_x,
-            mint_y,
-            config,
-            mint_lp,
-            vault_x,
-            vault_y,
-            user_x,
-            user_y,
-            user_lp,
+            user: *user,
+            mint_x: pool.mint_x,
+            mint_y: pool.mint_y,
+            config: pool.config,
+            mint_lp: pool.mint_lp,
+            vault_x: pool.vault_x,
+            vault_y: pool.vault_y,
+            user_x: ata(user, &pool.mint_x),
+            user_y: ata(user, &pool.mint_y),
+            user_lp: ata(user, &pool.mint_lp),
             token_program: TOKEN_PROGRAM_ID,
             associated_token_program: ASSOCIATED_TOKEN_PROGRAM_ID,
             system_program: SYSTEM_PROGRAM_ID,

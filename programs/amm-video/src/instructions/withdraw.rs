@@ -3,9 +3,13 @@ use anchor_spl::{
     associated_token::AssociatedToken,
     token::{burn, transfer, Burn, Mint, Token, TokenAccount, Transfer},
 };
-use constant_product_curve::ConstantProduct;
 
-use crate::{error::AmmError, state::Config};
+use crate::{
+    constants::{CONFIG_SEED, LP_SEED},
+    error::AmmError,
+    math,
+    state::Config,
+};
 
 #[derive(Accounts)]
 pub struct Withdraw<'info> {
@@ -16,13 +20,13 @@ pub struct Withdraw<'info> {
     #[account(
         has_one = mint_x,
         has_one = mint_y,
-        seeds = [b"config", config.seed.to_le_bytes().as_ref()],
+        seeds = [CONFIG_SEED, config.seed.to_le_bytes().as_ref()],
         bump = config.config_bump,
     )]
     pub config: Box<Account<'info, Config>>,
     #[account(
         mut,
-        seeds = [b"lp", config.key().as_ref()],
+        seeds = [LP_SEED, config.key().as_ref()],
         bump = config.lp_bump,
     )]
     pub mint_lp: Box<Account<'info, Mint>>,
@@ -38,14 +42,17 @@ pub struct Withdraw<'info> {
         associated_token::authority = config,
     )]
     pub vault_y: Box<Account<'info, TokenAccount>>,
+    // Created if missing, e.g. for someone who received LP tokens from another wallet.
     #[account(
-        mut,
+        init_if_needed,
+        payer = user,
         associated_token::mint = mint_x,
         associated_token::authority = user,
     )]
     pub user_x: Box<Account<'info, TokenAccount>>,
     #[account(
-        mut,
+        init_if_needed,
+        payer = user,
         associated_token::mint = mint_y,
         associated_token::authority = user,
     )]
@@ -70,17 +77,14 @@ impl<'info> Withdraw<'info> {
     ) -> Result<()> {
         require!(!self.config.locked, AmmError::PoolLocked);
         require_neq!(amount, 0, AmmError::InvalidAmount);
+        require!(amount <= self.user_lp.amount, AmmError::InsufficientBalance);
 
-        let amounts = ConstantProduct::xy_withdraw_amounts_from_l(
+        let (x, y) = math::withdraw_amounts(
             self.vault_x.amount,
             self.vault_y.amount,
             self.mint_lp.supply,
             amount,
-            6,
-        )
-        .unwrap();
-        let (x, y) = (amounts.x, amounts.y);
-
+        )?;
         require!(x >= min_x && y >= min_y, AmmError::SlippageExceeded);
 
         self.burn_lp_tokens(amount)?;
@@ -88,7 +92,7 @@ impl<'info> Withdraw<'info> {
         self.withdraw_tokens(false, y)
     }
 
-    pub fn withdraw_tokens(&self, is_x: bool, amount: u64) -> Result<()> {
+    fn withdraw_tokens(&self, is_x: bool, amount: u64) -> Result<()> {
         let (from, to) = match is_x {
             true => (
                 self.vault_x.to_account_info(),
@@ -109,7 +113,7 @@ impl<'info> Withdraw<'info> {
                     authority: self.config.to_account_info(),
                 },
                 &[&[
-                    b"config",
+                    CONFIG_SEED,
                     &self.config.seed.to_le_bytes(),
                     &[self.config.config_bump],
                 ]],
@@ -118,7 +122,7 @@ impl<'info> Withdraw<'info> {
         )
     }
 
-    pub fn burn_lp_tokens(&self, amount: u64) -> Result<()> {
+    fn burn_lp_tokens(&self, amount: u64) -> Result<()> {
         burn(
             CpiContext::new(
                 self.token_program.key(),
