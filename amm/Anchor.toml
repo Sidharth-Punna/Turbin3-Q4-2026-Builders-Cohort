@@ -6,7 +6,7 @@ resolution = true
 skip-lint = false
 
 [programs.localnet]
-amm_video = "6KoUjko5kqLHaF31gdWGBihf8Pw8dUNte2hBpBEJveVe"
+amm_video = "GE5UCu7By6qzyeQrNRAGqzZvmiCusG7Vq9A5Ukf4MUxJ"
 
 [provider]
 cluster = "localnet"

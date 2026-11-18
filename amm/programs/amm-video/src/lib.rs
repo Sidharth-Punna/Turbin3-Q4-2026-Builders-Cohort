@@ -10,7 +10,7 @@ pub use constants::*;
 pub use instructions::*;
 pub use state::*;
 
-declare_id!("6KoUjko5kqLHaF31gdWGBihf8Pw8dUNte2hBpBEJveVe");
+declare_id!("GE5UCu7By6qzyeQrNRAGqzZvmiCusG7Vq9A5Ukf4MUxJ");
 
 #[program]
 pub mod amm_video {
