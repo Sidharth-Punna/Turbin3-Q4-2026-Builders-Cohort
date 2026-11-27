@@ -6,7 +6,7 @@ Assignment: issue a stablecoin that charges a fee on every transfer, keeps new a
 
 ## Status
 
-Tasks 1 to 6 are done. The extension and the written finding are not started.
+Tasks 1 to 6 and the extension are done. The written finding is not written yet.
 
 - [x] 1. Mint with TransferFeeConfig, MetadataPointer, DefaultAccountState (frozen) and MintCloseAuthority
 - [x] 2. Transfer with `transfer_checked_with_fee`, fee from `calculate_epoch_fee`
@@ -14,7 +14,7 @@ Tasks 1 to 6 are done. The extension and the written finding are not started.
 - [x] 4. Thaw one account after KYC
 - [x] 5. Re-issue the mint with PermanentDelegate and confidential transfers (manual approval)
 - [x] 6. Confidential lifecycle: configure, deposit, apply pending balance, transfer, withdraw
-- [ ] Extension: on-chain program that transfers as a delegate, with CPI Guard on
+- [x] Extension: on-chain program that transfers as a delegate, with CPI Guard on
 - [ ] Written finding: a sanctioned user moves into the confidential balance before the permanent delegate acts
 
 ## The mint (task 1)
@@ -134,12 +134,35 @@ LiteSVM doesn't enforce the 1,232-byte transaction limit, so the test harness do
 
 LiteSVM 0.10 ships Token-2022 10.0.0 built without its `zk-ops` feature, so deposits, transfers and withdrawals all return `InvalidInstructionData`. The tests load a build of the same version with the feature on, and the SPL Record program next to it. Both are built from the published crates. [`stablecoin/tests/fixtures`](stablecoin/tests/fixtures) has the binaries, their hashes and the script that rebuilds them.
 
+## The payment agent (extension)
+
+[`payment-agent`](programs/payment-agent/src/lib.rs) is an Anchor program that sends tokens on a customer's behalf, the way a standing order or an automation would.
+
+1. The customer calls `create_mandate`. It names an operator and one recipient account, and creates a mandate account at a program address derived from the customer's token account.
+2. The customer approves the mandate as the delegate of their token account for some allowance. This is a plain Token-2022 `ApproveChecked` that the customer signs directly.
+3. The operator calls `execute(amount)`. The program signs as the mandate and sends a `TransferCheckedWithFee` to the recipient. It reads the fee schedule from the mint with `StateWithExtensions` and takes the fee for the current epoch, the same way the client does in task 2.
+
+The mandate limits the operator: nobody else can execute it, it can only pay the one recipient, and it can't go over the allowance. The customer can revoke the allowance at any time.
+
+### CPI Guard
+
+CPI Guard is a setting on a token account. With it on, Token-2022 refuses a transfer made by a program on the owner's behalf if the owner's own signature is the authority. That closes the usual way a malicious program drains an account: get the owner to sign one transaction, then move their tokens inside it.
+
+A transfer signed by a delegate is still allowed, because the owner chose that delegate and that allowance up front. The tests show both sides:
+
+- After the customer enables CPI Guard, the operator's `execute` works unmodified. It is the same instruction, built the same way, and the allowance keeps counting down.
+- `transfer_as_owner` is a second instruction that passes the customer's own signature through the program. It works before CPI Guard is on and fails with `CpiGuardTransferBlocked` after.
+- The customer can still raise the allowance with CPI Guard on, because they approve it directly and not through a program.
+
 ## Layout
 
 ```
 token-22-ct/
 ├── Cargo.toml              workspace
+├── Anchor.toml
 ├── rust-toolchain.toml     Rust 1.89.0
+├── programs/
+│   └── payment-agent/      on-chain program for the extension
 └── stablecoin/             client library: builds instructions, reads state
     ├── src/
     │   ├── lib.rs
@@ -157,6 +180,7 @@ token-22-ct/
         ├── task4_kyc.rs
         ├── task5_confidential_mint.rs
         ├── task6_confidential_lifecycle.rs
+        ├── extension_payment_agent.rs
         └── fixtures/       Token-2022 and SPL Record program builds
 ```
 
@@ -165,10 +189,14 @@ Each task adds a module to `stablecoin/src` and a test file to `stablecoin/tests
 ## Running it
 
 ```bash
+anchor build
+```
+
+```bash
 cargo test
 ```
 
-The tests run in LiteSVM, so there is no validator to start and nothing to deploy.
+`anchor build` compiles the payment agent, which the extension tests load from `target/deploy`. Everything runs in LiteSVM, so there is no validator to start and nothing to deploy.
 
 ## Versions
 
@@ -181,3 +209,4 @@ Confidential transfers only work when the client, the token program and the proo
 | `solana-zk-sdk` | 4.0.0 | The ZK SDK that proof program uses, so a proof made in a test verifies on chain |
 | `spl-token-confidential-transfer-proof-generation` | 0.5.1 | Builds on `solana-zk-sdk` 4.0.0 |
 | `spl-record` | 0.4.0 | Instructions for the record account that holds the range proof |
+| `anchor-lang`, `anchor-spl` | 1.0.1 | The payment agent. Same version as my AMM, which resolves against the same Solana crates |

@@ -375,3 +375,13 @@ pub fn confidential_balance(
 ) -> ConfidentialBalance {
     confidential::balance(&svm.get_account(account).unwrap().data, keys).unwrap()
 }
+
+/// Loads the payment agent program that `anchor build` compiles.
+pub fn load_payment_agent(svm: &mut LiteSVM) {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../target/deploy/payment_agent.so"
+    );
+    svm.add_program_from_file(payment_agent::id(), path)
+        .unwrap_or_else(|error| panic!("run `anchor build` first, {path} is missing: {error}"));
+}

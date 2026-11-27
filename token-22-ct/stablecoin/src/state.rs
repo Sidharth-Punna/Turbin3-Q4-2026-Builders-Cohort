@@ -16,6 +16,7 @@ use {
             confidential_transfer_fee::{
                 ConfidentialTransferFeeAmount, ConfidentialTransferFeeConfig,
             },
+            cpi_guard::CpiGuard,
             default_account_state::DefaultAccountState,
             metadata_pointer::MetadataPointer,
             mint_close_authority::MintCloseAuthority,
@@ -132,6 +133,8 @@ pub struct TokenAccountInfo {
     /// Fees withheld from confidential transfers into this account, encrypted
     /// to the issuer's key.
     pub confidential_withheld_fee: Option<PodElGamalCiphertext>,
+    /// True if the owner has turned CPI Guard on.
+    pub cpi_guard_enabled: bool,
 }
 
 /// Reads a token account of the stablecoin from its account data.
@@ -158,6 +161,9 @@ pub fn read_token_account(data: &[u8]) -> Result<TokenAccountInfo, ProgramError>
             None
         };
 
+    let cpi_guard_enabled = extensions.contains(&ExtensionType::CpiGuard)
+        && account.get_extension::<CpiGuard>()?.lock_cpi.into();
+
     Ok(TokenAccountInfo {
         mint: account.base.mint,
         owner: account.base.owner,
@@ -172,5 +178,6 @@ pub fn read_token_account(data: &[u8]) -> Result<TokenAccountInfo, ProgramError>
         extensions,
         confidential,
         confidential_withheld_fee,
+        cpi_guard_enabled,
     })
 }
