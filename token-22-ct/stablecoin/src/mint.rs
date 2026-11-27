@@ -7,12 +7,17 @@ use {
     solana_pubkey::Pubkey,
     solana_rent::Rent,
     solana_system_interface::instruction::create_account,
+    solana_zk_sdk::encryption::pod::elgamal::PodElGamalPubkey,
     spl_token_2022_interface::{
         extension::{
+            confidential_transfer,
+            confidential_transfer_fee::instruction::initialize_confidential_transfer_fee_config,
             default_account_state::instruction::initialize_default_account_state, metadata_pointer,
             transfer_fee::instruction::initialize_transfer_fee_config, ExtensionType, Length,
         },
-        instruction::{initialize_mint2, initialize_mint_close_authority},
+        instruction::{
+            initialize_mint2, initialize_mint_close_authority, initialize_permanent_delegate,
+        },
         state::{AccountState, Mint},
     },
     spl_token_metadata_interface::state::TokenMetadata,
@@ -26,6 +31,22 @@ pub const MINT_EXTENSIONS: [ExtensionType; 4] = [
     ExtensionType::MetadataPointer,
     ExtensionType::DefaultAccountState,
     ExtensionType::MintCloseAuthority,
+];
+
+/// The fixed-size extensions on the re-issued mint: the first mint's four,
+/// then a seizure authority and confidential transfers.
+///
+/// Token-2022 refuses a mint that has both a transfer fee and confidential
+/// transfers unless it also has `ConfidentialTransferFeeConfig`, which says
+/// how the fee on a confidential transfer is encrypted.
+pub const CONFIDENTIAL_MINT_EXTENSIONS: [ExtensionType; 7] = [
+    ExtensionType::TransferFeeConfig,
+    ExtensionType::MetadataPointer,
+    ExtensionType::DefaultAccountState,
+    ExtensionType::MintCloseAuthority,
+    ExtensionType::PermanentDelegate,
+    ExtensionType::ConfidentialTransferMint,
+    ExtensionType::ConfidentialTransferFeeConfig,
 ];
 
 /// Everything the issuer decides when the mint is created.
@@ -52,9 +73,30 @@ pub struct MintConfig {
     pub uri: String,
 }
 
+/// What the re-issued mint adds to [`MintConfig`].
+#[derive(Clone, Debug)]
+pub struct ConfidentialMintConfig {
+    pub mint: MintConfig,
+    /// Can move or burn the public balance of any account. This is how the
+    /// issuer seizes funds.
+    pub permanent_delegate: Pubkey,
+    /// Approves each account before it can use confidential transfers.
+    pub confidential_transfer_authority: Pubkey,
+    /// Whoever holds the matching secret key can decrypt the amount of every
+    /// confidential transfer.
+    pub auditor_elgamal_pubkey: PodElGamalPubkey,
+    /// Fees withheld from confidential transfers are encrypted to this key.
+    pub withdraw_withheld_authority_elgamal_pubkey: PodElGamalPubkey,
+}
+
 /// Length of the mint account with its fixed-size extensions.
 pub fn mint_len() -> Result<usize, ProgramError> {
     ExtensionType::try_calculate_account_len::<Mint>(&MINT_EXTENSIONS)
+}
+
+/// Length of the re-issued mint account with its fixed-size extensions.
+pub fn confidential_mint_len() -> Result<usize, ProgramError> {
+    ExtensionType::try_calculate_account_len::<Mint>(&CONFIDENTIAL_MINT_EXTENSIONS)
 }
 
 /// Bytes the metadata entry adds to the mint: a type, a length and the value.
@@ -81,13 +123,67 @@ pub fn create_mint(
     config: &MintConfig,
     rent: &Rent,
 ) -> Result<Vec<Instruction>, ProgramError> {
+    build(payer, mint, config, mint_len()?, vec![], rent)
+}
+
+/// Instructions that create the re-issued mint: everything [`create_mint`]
+/// sets up, plus a permanent delegate and confidential transfers that each
+/// account needs the issuer's approval to use.
+///
+/// Confidential transfers can't be added to a mint that already exists, which
+/// is why this is a new mint and not an upgrade of the first one. The signers
+/// are the same as for [`create_mint`].
+pub fn create_confidential_mint(
+    payer: &Pubkey,
+    mint: &Pubkey,
+    config: &ConfidentialMintConfig,
+    rent: &Rent,
+) -> Result<Vec<Instruction>, ProgramError> {
     let token_program = &TOKEN_2022_PROGRAM_ID;
-    let space = mint_len()?;
+    let added_inits = vec![
+        initialize_permanent_delegate(token_program, mint, &config.permanent_delegate)?,
+        confidential_transfer::instruction::initialize_mint(
+            token_program,
+            mint,
+            Some(config.confidential_transfer_authority),
+            // Manual approval: a configured account stays unusable until the
+            // authority approves it.
+            false,
+            Some(config.auditor_elgamal_pubkey),
+        )?,
+        initialize_confidential_transfer_fee_config(
+            token_program,
+            mint,
+            Some(config.mint.transfer_fee_authority),
+            &config.withdraw_withheld_authority_elgamal_pubkey,
+        )?,
+    ];
+    build(
+        payer,
+        mint,
+        &config.mint,
+        confidential_mint_len()?,
+        added_inits,
+        rent,
+    )
+}
+
+/// `added_inits` are the extension inits beyond the first mint's four, and
+/// `space` is the account length for all of them together.
+fn build(
+    payer: &Pubkey,
+    mint: &Pubkey,
+    config: &MintConfig,
+    space: usize,
+    added_inits: Vec<Instruction>,
+    rent: &Rent,
+) -> Result<Vec<Instruction>, ProgramError> {
+    let token_program = &TOKEN_2022_PROGRAM_ID;
     // Token-2022 grows the account when it writes the metadata but can't pay
     // for the extra rent, so the account is funded for its final length now.
     let lamports = rent.minimum_balance(space + metadata_len(config)?);
 
-    Ok(vec![
+    let mut instructions = vec![
         create_account(payer, mint, lamports, space as u64, token_program),
         initialize_transfer_fee_config(
             token_program,
@@ -105,22 +201,24 @@ pub fn create_mint(
         )?,
         initialize_default_account_state(token_program, mint, &AccountState::Frozen)?,
         initialize_mint_close_authority(token_program, mint, Some(&config.close_authority))?,
-        initialize_mint2(
-            token_program,
-            mint,
-            &config.mint_authority,
-            Some(&config.freeze_authority),
-            config.decimals,
-        )?,
-        spl_token_metadata_interface::instruction::initialize(
-            token_program,
-            mint,
-            &config.metadata_authority,
-            mint,
-            &config.mint_authority,
-            config.name.clone(),
-            config.symbol.clone(),
-            config.uri.clone(),
-        ),
-    ])
+    ];
+    instructions.extend(added_inits);
+    instructions.push(initialize_mint2(
+        token_program,
+        mint,
+        &config.mint_authority,
+        Some(&config.freeze_authority),
+        config.decimals,
+    )?);
+    instructions.push(spl_token_metadata_interface::instruction::initialize(
+        token_program,
+        mint,
+        &config.metadata_authority,
+        mint,
+        &config.mint_authority,
+        config.name.clone(),
+        config.symbol.clone(),
+        config.uri.clone(),
+    ));
+    Ok(instructions)
 }

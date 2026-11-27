@@ -22,10 +22,10 @@ use {
             mint_close_authority::MintCloseAuthority, transfer_fee::TransferFeeConfig,
             BaseStateWithExtensions, ExtensionType, StateWithExtensions,
         },
-        instruction::{close_account, TokenInstruction},
+        instruction::close_account,
         state::{Account, AccountState, Mint},
     },
-    spl_token_metadata_interface::{instruction::TokenMetadataInstruction, state::TokenMetadata},
+    spl_token_metadata_interface::state::TokenMetadata,
     stablecoin::{mint::create_mint, TOKEN_2022_PROGRAM_ID},
 };
 
@@ -35,23 +35,6 @@ fn mint_instructions(payer: &Keypair, issuer: &Issuer, rent: &Rent) -> (Keypair,
     let instructions =
         create_mint(&payer.pubkey(), &mint.pubkey(), &issuer.mint_config(), rent).unwrap();
     (mint, instructions)
-}
-
-/// Names a Token-2022 instruction the way the program itself decodes it.
-fn kind(instruction: &Instruction) -> &'static str {
-    assert_eq!(instruction.program_id, TOKEN_2022_PROGRAM_ID);
-    match TokenInstruction::unpack(&instruction.data) {
-        Ok(TokenInstruction::TransferFeeExtension) => "TransferFeeExtension",
-        Ok(TokenInstruction::MetadataPointerExtension) => "MetadataPointerExtension",
-        Ok(TokenInstruction::DefaultAccountStateExtension) => "DefaultAccountStateExtension",
-        Ok(TokenInstruction::InitializeMintCloseAuthority { .. }) => "InitializeMintCloseAuthority",
-        Ok(TokenInstruction::InitializeMint2 { .. }) => "InitializeMint2",
-        Ok(_) => "another token instruction",
-        Err(_) => match TokenMetadataInstruction::unpack(&instruction.data) {
-            Ok(TokenMetadataInstruction::Initialize(_)) => "TokenMetadata Initialize",
-            _ => "unknown",
-        },
-    }
 }
 
 #[test]
@@ -83,7 +66,7 @@ fn every_extension_init_comes_before_initialize_mint() {
     let (_mint, instructions) =
         mint_instructions(&payer, &Issuer::generate(), &svm.get_sysvar::<Rent>());
 
-    let order: Vec<_> = instructions[1..].iter().map(kind).collect();
+    let order: Vec<_> = instructions[1..].iter().map(common::kind).collect();
 
     assert_eq!(
         order,

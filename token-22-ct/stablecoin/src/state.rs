@@ -9,11 +9,15 @@
 use {
     solana_program_error::ProgramError,
     solana_pubkey::Pubkey,
+    solana_zk_sdk::encryption::pod::elgamal::PodElGamalPubkey,
     spl_token_2022_interface::{
         extension::{
+            confidential_transfer::ConfidentialTransferMint,
+            confidential_transfer_fee::ConfidentialTransferFeeConfig,
             default_account_state::DefaultAccountState,
             metadata_pointer::MetadataPointer,
             mint_close_authority::MintCloseAuthority,
+            permanent_delegate::PermanentDelegate,
             transfer_fee::{TransferFeeAmount, TransferFeeConfig},
             BaseStateWithExtensions, ExtensionType, StateWithExtensions,
         },
@@ -38,21 +42,57 @@ pub struct MintInfo {
     /// The state every new token account starts in.
     pub default_account_state: AccountState,
     pub close_authority: Option<Pubkey>,
+    /// The seizure authority. Only the re-issued mint has one.
+    pub permanent_delegate: Option<Pubkey>,
+    /// Only the re-issued mint has confidential transfers.
+    pub confidential: Option<ConfidentialMintInfo>,
+}
+
+/// The confidential transfer settings of the re-issued mint.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ConfidentialMintInfo {
+    /// Approves accounts for confidential transfers.
+    pub authority: Option<Pubkey>,
+    /// False under the manual policy: a configured account can't be used
+    /// until the authority approves it.
+    pub auto_approve_new_accounts: bool,
+    pub auditor_elgamal_pubkey: Option<PodElGamalPubkey>,
+    pub withdraw_withheld_authority_elgamal_pubkey: PodElGamalPubkey,
 }
 
 /// Reads the stablecoin mint from its account data.
 ///
-/// Fails if the data isn't a mint or lacks one of the mint's extensions.
+/// Fails if the data isn't a mint or lacks one of the first mint's
+/// extensions.
 pub fn read_mint(data: &[u8]) -> Result<MintInfo, ProgramError> {
     let mint = StateWithExtensions::<Mint>::unpack(data)?;
+    let extensions = mint.get_extension_types()?;
     let default_state = mint.get_extension::<DefaultAccountState>()?.state;
+
+    let permanent_delegate = if extensions.contains(&ExtensionType::PermanentDelegate) {
+        mint.get_extension::<PermanentDelegate>()?.delegate.into()
+    } else {
+        None
+    };
+    let confidential = if extensions.contains(&ExtensionType::ConfidentialTransferMint) {
+        let settings = mint.get_extension::<ConfidentialTransferMint>()?;
+        let fee = mint.get_extension::<ConfidentialTransferFeeConfig>()?;
+        Some(ConfidentialMintInfo {
+            authority: settings.authority.into(),
+            auto_approve_new_accounts: settings.auto_approve_new_accounts.into(),
+            auditor_elgamal_pubkey: settings.auditor_elgamal_pubkey.into(),
+            withdraw_withheld_authority_elgamal_pubkey: fee
+                .withdraw_withheld_authority_elgamal_pubkey,
+        })
+    } else {
+        None
+    };
 
     Ok(MintInfo {
         supply: mint.base.supply,
         decimals: mint.base.decimals,
         mint_authority: mint.base.mint_authority.into(),
         freeze_authority: mint.base.freeze_authority.into(),
-        extensions: mint.get_extension_types()?,
         transfer_fee: *mint.get_extension::<TransferFeeConfig>()?,
         metadata_address: mint
             .get_extension::<MetadataPointer>()?
@@ -65,6 +105,9 @@ pub fn read_mint(data: &[u8]) -> Result<MintInfo, ProgramError> {
             .get_extension::<MintCloseAuthority>()?
             .close_authority
             .into(),
+        permanent_delegate,
+        confidential,
+        extensions,
     })
 }
 

@@ -6,13 +6,13 @@ Assignment: issue a stablecoin that charges a fee on every transfer, keeps new a
 
 ## Status
 
-Tasks 1 to 4 are done. The rest is not started.
+Tasks 1 to 5 are done. The rest is not started.
 
 - [x] 1. Mint with TransferFeeConfig, MetadataPointer, DefaultAccountState (frozen) and MintCloseAuthority
 - [x] 2. Transfer with `transfer_checked_with_fee`, fee from `calculate_epoch_fee`
 - [x] 3. Read mint and account state through `StateWithExtensions`
 - [x] 4. Thaw one account after KYC
-- [ ] 5. Re-issue the mint with PermanentDelegate and confidential transfers (manual approval)
+- [x] 5. Re-issue the mint with PermanentDelegate and confidential transfers (manual approval)
 - [ ] 6. Confidential lifecycle: configure, deposit, apply pending balance, transfer, withdraw
 - [ ] Extension: on-chain program that transfers as a delegate, with CPI Guard on
 - [ ] Written finding: a sanctioned user moves into the confidential balance before the permanent delegate acts
@@ -74,6 +74,21 @@ Thawing an account and changing the mint's default are different instructions wi
 
 Only the freeze authority can thaw. The customer and the mint authority both get `OwnerMismatch`.
 
+## The re-issued mint (task 5)
+
+Regulators want the issuer to be able to seize funds, and users want amounts hidden. Confidential transfers can't be added to a mint that exists: a test tries it on the first mint and gets `AlreadyInUse`. So [`create_confidential_mint`](stablecoin/src/mint.rs) creates a second mint with the first mint's four extensions and three more:
+
+| Added extension | What it does |
+| --- | --- |
+| PermanentDelegate | The seizure authority. It can transfer or burn the public balance of any account without the owner's signature |
+| ConfidentialTransferMint | Confidential transfers, with `auto_approve_new_accounts = false`. An account can't use them until the confidential transfer authority approves it. It also holds an auditor key that can decrypt the amount of every confidential transfer |
+| ConfidentialTransferFeeConfig | Token-2022 requires it on a mint that has both a transfer fee and confidential transfers. It names the key that fees on confidential transfers are encrypted to |
+
+Two things about seizing that the tests pin down:
+
+- A seizure is an ordinary transfer signed by the permanent delegate, so it pays the transfer fee. Seizing 1,000 tokens puts 995 in the treasury and withholds 5. Burning takes the whole balance with no fee.
+- Freezing an account also stops the permanent delegate. A frozen account has to be thawed before it can be seized.
+
 ## Layout
 
 ```
@@ -83,7 +98,7 @@ token-22-ct/
 └── stablecoin/             client library: builds instructions, reads state
     ├── src/
     │   ├── lib.rs
-    │   ├── mint.rs         task 1
+    │   ├── mint.rs         tasks 1 and 5
     │   ├── transfer.rs     task 2
     │   ├── state.rs        task 3
     │   └── kyc.rs          task 4
@@ -93,7 +108,8 @@ token-22-ct/
         ├── task1_mint.rs
         ├── task2_transfer_fee.rs
         ├── task3_state.rs
-        └── task4_kyc.rs
+        ├── task4_kyc.rs
+        └── task5_confidential_mint.rs
 ```
 
 Each task adds a module to `stablecoin/src` and a test file to `stablecoin/tests`.
