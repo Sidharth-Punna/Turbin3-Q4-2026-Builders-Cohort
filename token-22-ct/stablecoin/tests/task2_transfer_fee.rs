@@ -4,9 +4,9 @@
 mod common;
 
 use {
-    common::{Issuer, FEE_BASIS_POINTS, MAXIMUM_FEE, TOKEN},
+    common::{token_error, Issuer, FEE_BASIS_POINTS, MAXIMUM_FEE, TOKEN},
     litesvm::LiteSVM,
-    solana_instruction::{error::InstructionError, Instruction},
+    solana_instruction::Instruction,
     solana_keypair::Keypair,
     solana_pubkey::Pubkey,
     solana_signer::Signer,
@@ -86,10 +86,6 @@ impl World {
             .map(|_| ())
             .map_err(|failure| failure.err)
     }
-}
-
-fn token_error(error: TokenError) -> TransactionError {
-    TransactionError::InstructionError(0, InstructionError::Custom(error as u32))
 }
 
 #[test]

@@ -6,12 +6,12 @@ Assignment: issue a stablecoin that charges a fee on every transfer, keeps new a
 
 ## Status
 
-Tasks 1 to 3 are done. The rest is not started.
+Tasks 1 to 4 are done. The rest is not started.
 
 - [x] 1. Mint with TransferFeeConfig, MetadataPointer, DefaultAccountState (frozen) and MintCloseAuthority
 - [x] 2. Transfer with `transfer_checked_with_fee`, fee from `calculate_epoch_fee`
 - [x] 3. Read mint and account state through `StateWithExtensions`
-- [ ] 4. Thaw one account after KYC
+- [x] 4. Thaw one account after KYC
 - [ ] 5. Re-issue the mint with PermanentDelegate and confidential transfers (manual approval)
 - [ ] 6. Confidential lifecycle: configure, deposit, apply pending balance, transfer, withdraw
 - [ ] Extension: on-chain program that transfers as a delegate, with CPI Guard on
@@ -63,6 +63,17 @@ Why not a raw unpack:
 
 A test scans `stablecoin/src` and fails if any file other than `state.rs` unpacks state, or if `state.rs` does it another way.
 
+## KYC (task 4)
+
+Every new token account starts frozen. It can't be minted to, and it can't send or receive. Once the customer passes KYC, the freeze authority signs [`thaw_after_kyc`](stablecoin/src/kyc.rs) for that one account.
+
+Thawing an account and changing the mint's default are different instructions with different effects, and the tests keep them apart:
+
+- `ThawAccount` changes one existing account. Other accounts stay frozen, the mint's default stays frozen, and the next new account still starts frozen.
+- `UpdateDefaultAccountState` changes what future accounts start as. It doesn't thaw an account that already exists.
+
+Only the freeze authority can thaw. The customer and the mint authority both get `OwnerMismatch`.
+
 ## Layout
 
 ```
@@ -74,13 +85,15 @@ token-22-ct/
     │   ├── lib.rs
     │   ├── mint.rs         task 1
     │   ├── transfer.rs     task 2
-    │   └── state.rs        task 3
+    │   ├── state.rs        task 3
+    │   └── kyc.rs          task 4
     └── tests/
         ├── common/mod.rs   LiteSVM harness and issuer fixtures
         ├── harness.rs      checks the test validator itself
         ├── task1_mint.rs
         ├── task2_transfer_fee.rs
-        └── task3_state.rs
+        ├── task3_state.rs
+        └── task4_kyc.rs
 ```
 
 Each task adds a module to `stablecoin/src` and a test file to `stablecoin/tests`.

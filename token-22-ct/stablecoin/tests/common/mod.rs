@@ -9,18 +9,20 @@
 use {
     litesvm::{types::TransactionResult, LiteSVM},
     solana_clock::Clock,
-    solana_instruction::Instruction,
+    solana_instruction::{error::InstructionError, Instruction},
     solana_keypair::Keypair,
     solana_pubkey::Pubkey,
     solana_rent::Rent,
     solana_signer::Signer,
     solana_transaction::Transaction,
+    solana_transaction_error::TransactionError,
     spl_associated_token_account_interface::{
         address::get_associated_token_address_with_program_id,
         instruction::create_associated_token_account,
     },
-    spl_token_2022_interface::instruction::{mint_to, thaw_account},
+    spl_token_2022_interface::{error::TokenError, instruction::mint_to},
     stablecoin::{
+        kyc::thaw_after_kyc,
         mint::MintConfig,
         state::{read_mint, read_token_account, MintInfo, TokenAccountInfo},
         TOKEN_2022_PROGRAM_ID,
@@ -165,14 +167,7 @@ pub fn create_thawed_token_account(
     owner: &Pubkey,
 ) -> Pubkey {
     let account = create_token_account(svm, payer, mint, owner);
-    let thaw = thaw_account(
-        &TOKEN_2022_PROGRAM_ID,
-        &account,
-        mint,
-        &issuer.freeze_authority.pubkey(),
-        &[],
-    )
-    .unwrap();
+    let thaw = thaw_after_kyc(mint, &account, &issuer.freeze_authority.pubkey()).unwrap();
     send(svm, payer, &[&issuer.freeze_authority], &[thaw]).unwrap();
     account
 }
@@ -221,4 +216,9 @@ pub fn withheld_fee(svm: &LiteSVM, account: &Pubkey) -> u64 {
 /// The cluster's current epoch.
 pub fn epoch(svm: &LiteSVM) -> u64 {
     svm.get_sysvar::<Clock>().epoch
+}
+
+/// What a transaction fails with when its first instruction hits `error`.
+pub fn token_error(error: TokenError) -> TransactionError {
+    TransactionError::InstructionError(0, InstructionError::Custom(error as u32))
 }
