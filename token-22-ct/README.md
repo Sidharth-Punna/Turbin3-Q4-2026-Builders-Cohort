@@ -6,10 +6,10 @@ Assignment: issue a stablecoin that charges a fee on every transfer, keeps new a
 
 ## Status
 
-Task 1 is done. The rest is not started.
+Tasks 1 and 2 are done. The rest is not started.
 
 - [x] 1. Mint with TransferFeeConfig, MetadataPointer, DefaultAccountState (frozen) and MintCloseAuthority
-- [ ] 2. Transfer with `transfer_checked_with_fee`, fee from `calculate_epoch_fee`
+- [x] 2. Transfer with `transfer_checked_with_fee`, fee from `calculate_epoch_fee`
 - [ ] 3. Read mint and account state through `StateWithExtensions`
 - [ ] 4. Thaw one account after KYC
 - [ ] 5. Re-issue the mint with PermanentDelegate and confidential transfers (manual approval)
@@ -40,6 +40,18 @@ The metadata goes last because it needs the mint authority's signature. It is va
 | DefaultAccountState | Every new token account starts frozen until the freeze authority thaws it |
 | MintCloseAuthority | The mint can be closed for its rent once the supply is zero |
 
+## Transfers (task 2)
+
+[`transfer_with_fee`](stablecoin/src/transfer.rs) takes the mint account as it is on chain and the current epoch, and builds a `TransferCheckedWithFee`. The fee comes from `TransferFeeConfig::calculate_epoch_fee(current_epoch, amount)`: 0.5% of the amount, rounded up to a whole base unit and capped at 5 tokens.
+
+Why this instruction and not the other two:
+
+- `Transfer` is rejected outright by a mint with a transfer fee (`MintRequiredForTransfer`).
+- `TransferChecked` works, but the sender never says what fee they expect, so they pay whatever the mint charges when the transfer lands.
+- `TransferCheckedWithFee` states the fee. If the mint charges anything else, Token-2022 fails the transfer with `FeeMismatch`.
+
+Why the fee is recomputed for the current epoch on every call: a fee change takes effect two epochs after the issuer sets it, so the mint holds the old and the new fee side by side. A rate that was read once and cached is wrong from that epoch on. One test builds a transfer before the change applies and sends it after, and gets `FeeMismatch`.
+
 ## Layout
 
 ```
@@ -49,11 +61,13 @@ token-22-ct/
 └── stablecoin/             client library: builds instructions, reads state
     ├── src/
     │   ├── lib.rs
-    │   └── mint.rs         task 1
+    │   ├── mint.rs         task 1
+    │   └── transfer.rs     task 2
     └── tests/
         ├── common/mod.rs   LiteSVM harness and issuer fixtures
         ├── harness.rs      checks the test validator itself
-        └── task1_mint.rs
+        ├── task1_mint.rs
+        └── task2_transfer_fee.rs
 ```
 
 Each task adds a module to `stablecoin/src` and a test file to `stablecoin/tests`.

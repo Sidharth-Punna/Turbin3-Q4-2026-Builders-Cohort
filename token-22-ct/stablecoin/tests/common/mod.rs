@@ -15,7 +15,18 @@ use {
     solana_rent::Rent,
     solana_signer::Signer,
     solana_transaction::Transaction,
-    stablecoin::mint::MintConfig,
+    spl_associated_token_account_interface::{
+        address::get_associated_token_address_with_program_id,
+        instruction::create_associated_token_account,
+    },
+    spl_token_2022_interface::{
+        extension::{
+            transfer_fee::TransferFeeAmount, BaseStateWithExtensions, StateWithExtensions,
+        },
+        instruction::{mint_to, thaw_account},
+        state::Account,
+    },
+    stablecoin::{mint::MintConfig, TOKEN_2022_PROGRAM_ID},
 };
 
 pub const LAMPORTS_PER_SOL: u64 = 1_000_000_000;
@@ -129,4 +140,87 @@ pub fn create_mint(svm: &mut LiteSVM, payer: &Keypair, issuer: &Issuer) -> Pubke
     .unwrap();
     send(svm, payer, &[&mint, &issuer.mint_authority], &instructions).unwrap();
     mint.pubkey()
+}
+
+/// One whole token in base units.
+pub const TOKEN: u64 = 10u64.pow(DECIMALS as u32);
+
+/// Creates `owner`'s associated token account. It starts frozen.
+pub fn create_token_account(
+    svm: &mut LiteSVM,
+    payer: &Keypair,
+    mint: &Pubkey,
+    owner: &Pubkey,
+) -> Pubkey {
+    let create =
+        create_associated_token_account(&payer.pubkey(), owner, mint, &TOKEN_2022_PROGRAM_ID);
+    send(svm, payer, &[], &[create]).unwrap();
+    get_associated_token_address_with_program_id(owner, mint, &TOKEN_2022_PROGRAM_ID)
+}
+
+/// Creates `owner`'s token account and thaws it, as if they had passed KYC.
+pub fn create_thawed_token_account(
+    svm: &mut LiteSVM,
+    payer: &Keypair,
+    issuer: &Issuer,
+    mint: &Pubkey,
+    owner: &Pubkey,
+) -> Pubkey {
+    let account = create_token_account(svm, payer, mint, owner);
+    let thaw = thaw_account(
+        &TOKEN_2022_PROGRAM_ID,
+        &account,
+        mint,
+        &issuer.freeze_authority.pubkey(),
+        &[],
+    )
+    .unwrap();
+    send(svm, payer, &[&issuer.freeze_authority], &[thaw]).unwrap();
+    account
+}
+
+/// Mints `amount` base units to `account`.
+pub fn mint_tokens(
+    svm: &mut LiteSVM,
+    payer: &Keypair,
+    issuer: &Issuer,
+    mint: &Pubkey,
+    account: &Pubkey,
+    amount: u64,
+) {
+    let mint_to = mint_to(
+        &TOKEN_2022_PROGRAM_ID,
+        mint,
+        account,
+        &issuer.mint_authority.pubkey(),
+        &[],
+        amount,
+    )
+    .unwrap();
+    send(svm, payer, &[&issuer.mint_authority], &[mint_to]).unwrap();
+}
+
+/// The spendable balance of a token account, in base units.
+pub fn balance(svm: &LiteSVM, account: &Pubkey) -> u64 {
+    let data = svm.get_account(account).unwrap().data;
+    StateWithExtensions::<Account>::unpack(&data)
+        .unwrap()
+        .base
+        .amount
+}
+
+/// The transfer fees withheld on a token account, in base units.
+pub fn withheld_fee(svm: &LiteSVM, account: &Pubkey) -> u64 {
+    let data = svm.get_account(account).unwrap().data;
+    let state = StateWithExtensions::<Account>::unpack(&data).unwrap();
+    state
+        .get_extension::<TransferFeeAmount>()
+        .unwrap()
+        .withheld_amount
+        .into()
+}
+
+/// The cluster's current epoch.
+pub fn epoch(svm: &LiteSVM) -> u64 {
+    svm.get_sysvar::<Clock>().epoch
 }
