@@ -199,6 +199,7 @@ token-22-ct/
 ├── Cargo.toml              workspace
 ├── Anchor.toml
 ├── rust-toolchain.toml     Rust 1.89.0
+├── docs/tests.png          cargo test passing
 ├── programs/
 │   └── payment-agent/      on-chain program for the extension
 └── stablecoin/             client library: builds instructions, reads state
@@ -236,6 +237,24 @@ cargo test
 ```
 
 `anchor build` compiles the payment agent, which the extension tests load from `target/deploy`. Everything runs in LiteSVM, so there is no validator to start and nothing to deploy.
+
+## Tests
+
+91 tests across nine files in [`stablecoin/tests`](stablecoin/tests), plus the one Anchor generates for the program ID:
+
+| File | Tests | What it covers |
+| --- | --- | --- |
+| `harness.rs` | 5 | The test validator has the programs the suite relies on |
+| `task1_mint.rs` | 14 | Account length, instruction order, each extension's state, closing the mint |
+| `task2_transfer_fee.rs` | 9 | The fee, its cap and rounding, fee changes across epochs, a stale fee |
+| `task3_state.rs` | 8 | Both readers, and what a raw unpack gets wrong |
+| `task4_kyc.rs` | 8 | Frozen until thawed, who can thaw, account thaw versus mint default |
+| `task5_confidential_mint.rs` | 12 | The re-issued mint's extensions, manual approval, seizing a public balance |
+| `task6_confidential_lifecycle.rs` | 16 | Every step of the confidential lifecycle and each gate on it |
+| `finding_seizure_gap.rs` | 9 | The claims in the written finding |
+| `extension_payment_agent.rs` | 10 | The mandate's limits and CPI Guard |
+
+![cargo test passing](docs/tests.png)
 
 ## Versions
 
