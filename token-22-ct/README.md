@@ -4,18 +4,18 @@ A remittance stablecoin built from Token-2022 extensions, tested with LiteSVM.
 
 Assignment: issue a stablecoin that charges a fee on every transfer, keeps new accounts frozen until KYC clears, carries its own metadata and can be closed. Then re-issue it with confidential transfers and a seizure authority, and work out where those two requirements collide.
 
-## Status
+The code is a Rust client library, [`stablecoin`](stablecoin/src), that builds the instructions and reads the state, plus one on-chain program for the extension.
 
-Tasks 1 to 6 and the extension are done. The written finding is not written yet.
-
-- [x] 1. Mint with TransferFeeConfig, MetadataPointer, DefaultAccountState (frozen) and MintCloseAuthority
-- [x] 2. Transfer with `transfer_checked_with_fee`, fee from `calculate_epoch_fee`
-- [x] 3. Read mint and account state through `StateWithExtensions`
-- [x] 4. Thaw one account after KYC
-- [x] 5. Re-issue the mint with PermanentDelegate and confidential transfers (manual approval)
-- [x] 6. Confidential lifecycle: configure, deposit, apply pending balance, transfer, withdraw
-- [x] Extension: on-chain program that transfers as a delegate, with CPI Guard on
-- [ ] Written finding: a sanctioned user moves into the confidential balance before the permanent delegate acts
+| Task | Where |
+| --- | --- |
+| 1. Mint with TransferFeeConfig, MetadataPointer, DefaultAccountState (frozen) and MintCloseAuthority | [The mint](#the-mint-task-1) |
+| 2. Transfer with `transfer_checked_with_fee`, fee from `calculate_epoch_fee` | [Transfers](#transfers-task-2) |
+| 3. Read mint and account state through `StateWithExtensions` | [Reading state](#reading-state-task-3) |
+| 4. Thaw one account after KYC | [KYC](#kyc-task-4) |
+| 5. Re-issue the mint with PermanentDelegate and confidential transfers under manual approval | [The re-issued mint](#the-re-issued-mint-task-5) |
+| 6. Confidential lifecycle: configure, deposit, apply pending balance, transfer, withdraw | [The confidential lifecycle](#the-confidential-lifecycle-task-6) |
+| Written finding: a sanctioned user moves into the confidential balance before the permanent delegate acts | [Finding](#finding-seizure-stops-at-the-public-balance) |
+| Extension: an on-chain program that transfers as a delegate, with CPI Guard on | [The payment agent](#the-payment-agent-extension) |
 
 ## The mint (task 1)
 
@@ -134,6 +134,44 @@ LiteSVM doesn't enforce the 1,232-byte transaction limit, so the test harness do
 
 LiteSVM 0.10 ships Token-2022 10.0.0 built without its `zk-ops` feature, so deposits, transfers and withdrawals all return `InvalidInstructionData`. The tests load a build of the same version with the feature on, and the SPL Record program next to it. Both are built from the published crates. [`stablecoin/tests/fixtures`](stablecoin/tests/fixtures) has the binaries, their hashes and the script that rebuilds them.
 
+## Finding: seizure stops at the public balance
+
+The question: what happens if a sanctioned user moves their balance into the confidential system before the permanent delegate acts?
+
+The issuer can no longer seize it. The permanent delegate can move or burn only the public balance of an account. After a deposit that balance is zero, and the tokens are held as ciphertexts that only the owner's key can spend. The issuer can still freeze the account, which locks the funds where they are. It can't move them to the treasury, and nothing brings them back within reach except the owner withdrawing them.
+
+Every claim below is a test in [`finding_seizure_gap.rs`](stablecoin/tests/finding_seizure_gap.rs).
+
+### Why the delegate can't reach it
+
+A token account on this mint holds two balances. The public one is the `amount` field that every ordinary Token-2022 instruction works on. The confidential one is encrypted under the owner's ElGamal key.
+
+- `Deposit` moves tokens from the first to the second. It is one instruction with no proof, signed by the owner alone. A user who sees a sanction coming can send it faster than any compliance process can react.
+- The permanent delegate is an authority for transfers and burns. Both subtract from `amount`. With `amount` at zero, both fail with `InsufficientFunds`.
+- The confidential instructions don't accept the delegate at all. I tested the strongest case: a withdrawal whose proofs were made with the owner's own keys, signed by the permanent delegate. It fails with `OwnerMismatch`. Without the owner's secret key, the issuer couldn't have made those proofs in the first place.
+
+### What the issuer still has
+
+| Control | What it does to a hidden balance |
+| --- | --- |
+| Freeze authority | Works. A frozen account can't deposit, withdraw or send confidentially, so the funds can't go anywhere. They aren't recovered either: the treasury receives nothing |
+| Permanent delegate | Nothing, until the owner withdraws to the public balance. From then on a seizure works as before |
+| Auditor key | Decrypts the amount of every confidential transfer, and deposits and withdrawals are public anyway. The issuer knows how much is hidden and where it went, and still can't move it |
+| Confidential transfer authority | Decides who gets in. An account it never approved can't deposit, so its balance stays public and seizable. There is no instruction to take an approval back |
+
+On an ordinary mint, freezing and seizing stack: freeze to stop the funds moving, then seize them. On this mint the freeze still reaches everything, but a seizure only reaches what the user chose to leave public.
+
+The order matters too. A frozen account can't be seized, because Token-2022 refuses any transfer out of a frozen account, including the permanent delegate's. The delegate needs the account thawed. Thawing an account with a hidden balance gives its owner a window to send that balance on to another approved account.
+
+### What I would do as the issuer
+
+1. Treat the confidential transfer approval as the real compliance gate. It is the last point where the issuer has full control, and it can't be undone. Approve an account only after sanctions screening, not just because it passed KYC.
+2. When a sanction lands, freeze first. The freeze is the only control that reaches a hidden balance, and if the balance is still public it also blocks the deposit.
+3. Seize a frozen account in one transaction: thaw, transfer to the treasury, freeze again. The owner never sees the account thawed.
+4. Accept that a hidden balance belonging to a sanctioned user is frozen, not recovered. Getting it back needs the owner to withdraw, which means their cooperation or a court order. Until then the tokens stay in the supply.
+
+If a regulator needs a guarantee that every balance can be seized, this mint can't give it while it also approves accounts for confidential transfers. The two requirements don't fit on one mint with these extensions. The manual approval policy is what lets the issuer choose, account by account, which requirement wins.
+
 ## The payment agent (extension)
 
 [`payment-agent`](programs/payment-agent/src/lib.rs) is an Anchor program that sends tokens on a customer's behalf, the way a standing order or an automation would.
@@ -180,6 +218,7 @@ token-22-ct/
         ├── task4_kyc.rs
         ├── task5_confidential_mint.rs
         ├── task6_confidential_lifecycle.rs
+        ├── finding_seizure_gap.rs
         ├── extension_payment_agent.rs
         └── fixtures/       Token-2022 and SPL Record program builds
 ```
