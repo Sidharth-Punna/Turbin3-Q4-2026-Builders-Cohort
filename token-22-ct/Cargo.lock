@@ -3565,6 +3565,7 @@ dependencies = [
 name = "stablecoin"
 version = "0.1.0"
 dependencies = [
+ "bincode",
  "litesvm",
  "solana-account",
  "solana-clock",
@@ -3572,15 +3573,18 @@ dependencies = [
  "solana-keypair",
  "solana-program-error",
  "solana-pubkey 3.0.0",
+ "solana-rent",
  "solana-signer",
  "solana-system-interface",
  "solana-transaction",
+ "solana-transaction-error",
  "solana-zk-sdk",
  "spl-associated-token-account-interface",
  "spl-token-2022-interface",
  "spl-token-confidential-transfer-proof-extraction",
  "spl-token-confidential-transfer-proof-generation",
  "spl-token-metadata-interface",
+ "spl-type-length-value",
 ]
 
 [[package]]

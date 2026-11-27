@@ -4,4 +4,6 @@
 //! talks to a cluster, so the same code runs against LiteSVM in the tests
 //! and against an RPC node from a real client.
 
+pub mod mint;
+
 pub use spl_token_2022_interface::ID as TOKEN_2022_PROGRAM_ID;

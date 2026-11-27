@@ -6,9 +6,9 @@ Assignment: issue a stablecoin that charges a fee on every transfer, keeps new a
 
 ## Status
 
-Project setup only. No task is implemented yet.
+Task 1 is done. The rest is not started.
 
-- [ ] 1. Mint with TransferFeeConfig, MetadataPointer, DefaultAccountState (frozen) and MintCloseAuthority
+- [x] 1. Mint with TransferFeeConfig, MetadataPointer, DefaultAccountState (frozen) and MintCloseAuthority
 - [ ] 2. Transfer with `transfer_checked_with_fee`, fee from `calculate_epoch_fee`
 - [ ] 3. Read mint and account state through `StateWithExtensions`
 - [ ] 4. Thaw one account after KYC
@@ -17,6 +17,29 @@ Project setup only. No task is implemented yet.
 - [ ] Extension: on-chain program that transfers as a delegate, with CPI Guard on
 - [ ] Written finding: a sanctioned user moves into the confidential balance before the permanent delegate acts
 
+## The mint (task 1)
+
+[`create_mint`](stablecoin/src/mint.rs) returns seven instructions that run in one transaction:
+
+1. `CreateAccount`, with the length from `ExtensionType::try_calculate_account_len::<Mint>` for the four extensions
+2. `InitializeTransferFeeConfig`
+3. `MetadataPointer` `Initialize`, pointing at the mint itself
+4. `InitializeDefaultAccountState`, frozen
+5. `InitializeMintCloseAuthority`
+6. `InitializeMint2`
+7. Token metadata `Initialize`, which writes the name, symbol and URI onto the mint
+
+The four extension inits come before `InitializeMint2` because it rejects an account whose length doesn't match the extensions already initialized on it. A test moves it up and gets `InvalidAccountData`.
+
+The metadata goes last because it needs the mint authority's signature. It is variable length, so `try_calculate_account_len` can't size it. Token-2022 grows the account when it writes the metadata, but it can't pay for the extra rent. So the account is allocated at the four-extension length and funded for its final length. A test checks the mint ends up holding exactly the rent-exempt minimum.
+
+| Extension | What the issuer gets |
+| --- | --- |
+| TransferFeeConfig | A fee on every transfer, in basis points with a cap. One authority changes the fee, another collects it |
+| MetadataPointer + metadata | Name, symbol and URI stored on the mint, so a wallet needs no off-chain registry |
+| DefaultAccountState | Every new token account starts frozen until the freeze authority thaws it |
+| MintCloseAuthority | The mint can be closed for its rent once the supply is zero |
+
 ## Layout
 
 ```
@@ -24,10 +47,13 @@ token-22-ct/
 ├── Cargo.toml              workspace
 ├── rust-toolchain.toml     Rust 1.89.0
 └── stablecoin/             client library: builds instructions, reads state
-    ├── src/lib.rs
+    ├── src/
+    │   ├── lib.rs
+    │   └── mint.rs         task 1
     └── tests/
-        ├── common/mod.rs   LiteSVM harness shared by every test file
-        └── harness.rs      checks the test validator itself
+        ├── common/mod.rs   LiteSVM harness and issuer fixtures
+        ├── harness.rs      checks the test validator itself
+        └── task1_mint.rs
 ```
 
 Each task adds a module to `stablecoin/src` and a test file to `stablecoin/tests`.
