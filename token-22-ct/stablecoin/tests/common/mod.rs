@@ -7,10 +7,14 @@
 #![allow(clippy::result_large_err)]
 
 use {
-    litesvm::{types::TransactionResult, LiteSVM},
+    litesvm::{
+        types::{FailedTransactionMetadata, TransactionResult},
+        LiteSVM,
+    },
     solana_clock::Clock,
     solana_instruction::{error::InstructionError, Instruction},
     solana_keypair::Keypair,
+    solana_message::Message,
     solana_pubkey::Pubkey,
     solana_rent::Rent,
     solana_signer::Signer,
@@ -27,6 +31,7 @@ use {
     },
     spl_token_metadata_interface::instruction::TokenMetadataInstruction,
     stablecoin::{
+        confidential::{self, ConfidentialBalance, ConfidentialKeys},
         kyc::thaw_after_kyc,
         mint::{ConfidentialMintConfig, MintConfig},
         state::{read_mint, read_token_account, MintInfo, TokenAccountInfo},
@@ -47,10 +52,23 @@ pub const URI: &str = "https://example.com/rusd.json";
 
 /// A fresh validator and a funded fee payer.
 ///
-/// LiteSVM ships with Token-2022, the associated token account program and
-/// the ZK ElGamal proof program already loaded.
+/// LiteSVM ships with the associated token account program and the ZK
+/// ElGamal proof program. Its Token-2022 is built without confidential
+/// transfer arithmetic, so it is replaced with a build of the same version
+/// that has it. The SPL Record program is added the same way. See
+/// `tests/fixtures/README.md` for where both binaries come from.
 pub fn setup() -> (LiteSVM, Keypair) {
     let mut svm = LiteSVM::new();
+    svm.add_program(
+        TOKEN_2022_PROGRAM_ID,
+        include_bytes!("../fixtures/spl_token_2022.so"),
+    )
+    .unwrap();
+    svm.add_program(
+        spl_record::id(),
+        include_bytes!("../fixtures/spl_record.so"),
+    )
+    .unwrap();
     let payer = funded_keypair(&mut svm);
     (svm, payer)
 }
@@ -93,6 +111,27 @@ pub fn send(
     // A new blockhash lets a test send the same instructions twice.
     svm.expire_blockhash();
     result
+}
+
+/// Sends `transactions` in order. Each one is signed by `payer` and by
+/// whichever keys in `keyring` it requires.
+pub fn send_all(
+    svm: &mut LiteSVM,
+    payer: &Keypair,
+    keyring: &[&Keypair],
+    transactions: &[Vec<Instruction>],
+) -> Result<(), FailedTransactionMetadata> {
+    for instructions in transactions {
+        let message = Message::new(instructions, Some(&payer.pubkey()));
+        let required = &message.account_keys[..message.header.num_required_signatures as usize];
+        let signers: Vec<&Keypair> = keyring
+            .iter()
+            .copied()
+            .filter(|key| key.pubkey() != payer.pubkey() && required.contains(&key.pubkey()))
+            .collect();
+        send(svm, payer, &signers, instructions)?;
+    }
+    Ok(())
 }
 
 /// Moves the clock to `epoch`. Token-2022 picks the transfer fee by epoch.
@@ -295,4 +334,44 @@ pub fn kind(instruction: &Instruction) -> &'static str {
             _ => "unknown",
         },
     }
+}
+
+/// The owner configures `account` for confidential transfers and the issuer
+/// approves it. Returns the owner's keys for the account.
+pub fn configure_and_approve(
+    svm: &mut LiteSVM,
+    payer: &Keypair,
+    issuer: &Issuer,
+    mint: &Pubkey,
+    owner: &Keypair,
+    account: &Pubkey,
+) -> ConfidentialKeys {
+    let keys = ConfidentialKeys::derive(owner, account).unwrap();
+    let configure =
+        confidential::configure_account(&payer.pubkey(), &owner.pubkey(), mint, account, &keys)
+            .unwrap();
+    send(svm, payer, &[owner], &configure).unwrap();
+    let approve = confidential::approve_account(
+        mint,
+        account,
+        &issuer.confidential_transfer_authority.pubkey(),
+    )
+    .unwrap();
+    send(
+        svm,
+        payer,
+        &[&issuer.confidential_transfer_authority],
+        &[approve],
+    )
+    .unwrap();
+    keys
+}
+
+/// Decrypts the confidential balance of `account` with its owner's keys.
+pub fn confidential_balance(
+    svm: &LiteSVM,
+    account: &Pubkey,
+    keys: &ConfidentialKeys,
+) -> ConfidentialBalance {
+    confidential::balance(&svm.get_account(account).unwrap().data, keys).unwrap()
 }

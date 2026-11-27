@@ -9,11 +9,13 @@
 use {
     solana_program_error::ProgramError,
     solana_pubkey::Pubkey,
-    solana_zk_sdk::encryption::pod::elgamal::PodElGamalPubkey,
+    solana_zk_sdk::encryption::pod::elgamal::{PodElGamalCiphertext, PodElGamalPubkey},
     spl_token_2022_interface::{
         extension::{
-            confidential_transfer::ConfidentialTransferMint,
-            confidential_transfer_fee::ConfidentialTransferFeeConfig,
+            confidential_transfer::{ConfidentialTransferAccount, ConfidentialTransferMint},
+            confidential_transfer_fee::{
+                ConfidentialTransferFeeAmount, ConfidentialTransferFeeConfig,
+            },
             default_account_state::DefaultAccountState,
             metadata_pointer::MetadataPointer,
             mint_close_authority::MintCloseAuthority,
@@ -124,6 +126,12 @@ pub struct TokenAccountInfo {
     /// Transfer fees withheld on this account, waiting for the issuer.
     pub withheld_fee: u64,
     pub extensions: Vec<ExtensionType>,
+    /// The encrypted balances. Present once the owner has configured the
+    /// account for confidential transfers.
+    pub confidential: Option<ConfidentialTransferAccount>,
+    /// Fees withheld from confidential transfers into this account, encrypted
+    /// to the issuer's key.
+    pub confidential_withheld_fee: Option<PodElGamalCiphertext>,
 }
 
 /// Reads a token account of the stablecoin from its account data.
@@ -132,6 +140,23 @@ pub struct TokenAccountInfo {
 /// which every account of a fee-charging mint carries.
 pub fn read_token_account(data: &[u8]) -> Result<TokenAccountInfo, ProgramError> {
     let account = StateWithExtensions::<Account>::unpack(data)?;
+    let extensions = account.get_extension_types()?;
+
+    let confidential = if extensions.contains(&ExtensionType::ConfidentialTransferAccount) {
+        Some(*account.get_extension::<ConfidentialTransferAccount>()?)
+    } else {
+        None
+    };
+    let confidential_withheld_fee =
+        if extensions.contains(&ExtensionType::ConfidentialTransferFeeAmount) {
+            Some(
+                account
+                    .get_extension::<ConfidentialTransferFeeAmount>()?
+                    .withheld_amount,
+            )
+        } else {
+            None
+        };
 
     Ok(TokenAccountInfo {
         mint: account.base.mint,
@@ -144,6 +169,8 @@ pub fn read_token_account(data: &[u8]) -> Result<TokenAccountInfo, ProgramError>
             .get_extension::<TransferFeeAmount>()?
             .withheld_amount
             .into(),
-        extensions: account.get_extension_types()?,
+        extensions,
+        confidential,
+        confidential_withheld_fee,
     })
 }

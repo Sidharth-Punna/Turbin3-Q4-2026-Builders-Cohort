@@ -6,14 +6,14 @@ Assignment: issue a stablecoin that charges a fee on every transfer, keeps new a
 
 ## Status
 
-Tasks 1 to 5 are done. The rest is not started.
+Tasks 1 to 6 are done. The extension and the written finding are not started.
 
 - [x] 1. Mint with TransferFeeConfig, MetadataPointer, DefaultAccountState (frozen) and MintCloseAuthority
 - [x] 2. Transfer with `transfer_checked_with_fee`, fee from `calculate_epoch_fee`
 - [x] 3. Read mint and account state through `StateWithExtensions`
 - [x] 4. Thaw one account after KYC
 - [x] 5. Re-issue the mint with PermanentDelegate and confidential transfers (manual approval)
-- [ ] 6. Confidential lifecycle: configure, deposit, apply pending balance, transfer, withdraw
+- [x] 6. Confidential lifecycle: configure, deposit, apply pending balance, transfer, withdraw
 - [ ] Extension: on-chain program that transfers as a delegate, with CPI Guard on
 - [ ] Written finding: a sanctioned user moves into the confidential balance before the permanent delegate acts
 
@@ -89,6 +89,51 @@ Two things about seizing that the tests pin down:
 - A seizure is an ordinary transfer signed by the permanent delegate, so it pays the transfer fee. Seizing 1,000 tokens puts 995 in the treasury and withholds 5. Burning takes the whole balance with no fee.
 - Freezing an account also stops the permanent delegate. A frozen account has to be thawed before it can be seized.
 
+## The confidential lifecycle (task 6)
+
+[`confidential.rs`](stablecoin/src/confidential.rs) builds every step. A confidential balance has two parts: deposits and incoming transfers land in the pending balance, and only the available balance can be spent.
+
+| Step | Who signs | What happens |
+| --- | --- | --- |
+| Create the token account | Anyone | An associated token account can be created for someone else. It starts frozen |
+| `configure_account` | The owner | Grows the account, stores the owner's ElGamal public key and proves the owner knows the secret key. A stranger who tries gets `OwnerMismatch` |
+| `approve_account` | The confidential transfer authority | The manual approval policy from task 5. Until it lands, a deposit fails with `ConfidentialTransferAccountNotApproved` |
+| `deposit` | The owner | Public balance to pending balance. The amount is public |
+| `apply_pending_balance` | The owner | Pending to available |
+| `transfer` | The owner | Available balance of the sender to pending balance of the recipient. The amount and the fee are encrypted |
+| `apply_pending_balance` | The recipient | Needed before the recipient can spend or withdraw what they received |
+| `withdraw` | The owner | Available balance to public balance. The amount is public |
+
+The owner's keys are derived from their wallet's signature over the token account address, so the wallet is the only secret they keep.
+
+### What a transfer takes
+
+The mint charges a transfer fee, so a confidential transfer is a `TransferWithFee` and needs five zero-knowledge proofs. Together they show that the sender has the funds, that the amount and the fee are encrypted correctly for the recipient, the auditor and the fee collector, and that the fee is the right share of the amount.
+
+They don't fit in one transaction, so `transfer` returns nine transactions to send in order:
+
+1. Two that write the range proof into an SPL Record account. At 1,064 bytes, that proof doesn't fit in a transaction even on its own.
+2. One that verifies the range proof from the record account. It costs about 368,000 compute units, so it raises the compute limit.
+3. Four that each verify one of the other proofs.
+4. The transfer, which points at the five verified proofs.
+5. One that closes the six temporary accounts and returns their rent.
+
+A withdrawal needs two proofs and four transactions.
+
+LiteSVM doesn't enforce the 1,232-byte transaction limit, so the test harness does. The largest transaction here is 1,176 bytes.
+
+### What the tests show
+
+- The amount of a transfer appears in none of the nine transactions, and the auditor key from task 5 decrypts it from the transfer instruction.
+- The fee is withheld on the recipient's account, encrypted to the issuer's key, and decrypts to 0.5% of the amount. Nothing is withheld in the clear.
+- A deposit that hasn't been applied can't be sent, and a received transfer that hasn't been applied can't be withdrawn. In both cases the proof can't be generated, because the available balance doesn't cover the amount.
+- A transfer to an account the issuer hasn't approved verifies all five proofs and then fails with `ConfidentialTransferAccountNotApproved`.
+- KYC and confidential approval are separate gates. An account that is still frozen can be configured and approved, but it can't deposit until it is thawed.
+
+### Program builds the tests use
+
+LiteSVM 0.10 ships Token-2022 10.0.0 built without its `zk-ops` feature, so deposits, transfers and withdrawals all return `InvalidInstructionData`. The tests load a build of the same version with the feature on, and the SPL Record program next to it. Both are built from the published crates. [`stablecoin/tests/fixtures`](stablecoin/tests/fixtures) has the binaries, their hashes and the script that rebuilds them.
+
 ## Layout
 
 ```
@@ -101,7 +146,8 @@ token-22-ct/
     │   ├── mint.rs         tasks 1 and 5
     │   ├── transfer.rs     task 2
     │   ├── state.rs        task 3
-    │   └── kyc.rs          task 4
+    │   ├── kyc.rs          task 4
+    │   └── confidential.rs task 6
     └── tests/
         ├── common/mod.rs   LiteSVM harness and issuer fixtures
         ├── harness.rs      checks the test validator itself
@@ -109,7 +155,9 @@ token-22-ct/
         ├── task2_transfer_fee.rs
         ├── task3_state.rs
         ├── task4_kyc.rs
-        └── task5_confidential_mint.rs
+        ├── task5_confidential_mint.rs
+        ├── task6_confidential_lifecycle.rs
+        └── fixtures/       Token-2022 and SPL Record program builds
 ```
 
 Each task adds a module to `stablecoin/src` and a test file to `stablecoin/tests`.
@@ -128,7 +176,8 @@ Confidential transfers only work when the client, the token program and the proo
 
 | Crate | Version | Why |
 | --- | --- | --- |
-| `litesvm` | 0.10.0 | Ships the Token-2022 10.0.0 program and the ZK ElGamal proof program from Agave 3.1 |
+| `litesvm` | 0.10.0 | Ships the ZK ElGamal proof program from Agave 3.1 and Token-2022 10.0.0 |
 | `spl-token-2022-interface` | 2.1.0 | The interface Token-2022 10.0.0 was built against |
 | `solana-zk-sdk` | 4.0.0 | The ZK SDK that proof program uses, so a proof made in a test verifies on chain |
 | `spl-token-confidential-transfer-proof-generation` | 0.5.1 | Builds on `solana-zk-sdk` 4.0.0 |
+| `spl-record` | 0.4.0 | Instructions for the record account that holds the range proof |
