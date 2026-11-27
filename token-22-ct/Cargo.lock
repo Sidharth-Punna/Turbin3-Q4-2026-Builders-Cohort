@@ -3572,6 +3572,7 @@ dependencies = [
  "solana-instruction",
  "solana-keypair",
  "solana-program-error",
+ "solana-program-pack",
  "solana-pubkey 3.0.0",
  "solana-rent",
  "solana-signer",

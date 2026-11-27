@@ -5,6 +5,7 @@
 //! and against an RPC node from a real client.
 
 pub mod mint;
+pub mod state;
 pub mod transfer;
 
 pub use spl_token_2022_interface::ID as TOKEN_2022_PROGRAM_ID;

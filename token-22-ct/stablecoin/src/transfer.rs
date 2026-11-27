@@ -1,17 +1,11 @@
 //! Transfers that state the fee they expect to pay.
 
 use {
-    crate::TOKEN_2022_PROGRAM_ID,
+    crate::{state::read_mint, TOKEN_2022_PROGRAM_ID},
     solana_instruction::Instruction,
     solana_program_error::ProgramError,
     solana_pubkey::Pubkey,
-    spl_token_2022_interface::{
-        extension::{
-            transfer_fee::{instruction::transfer_checked_with_fee, TransferFeeConfig},
-            BaseStateWithExtensions, StateWithExtensions,
-        },
-        state::Mint,
-    },
+    spl_token_2022_interface::extension::transfer_fee::instruction::transfer_checked_with_fee,
 };
 
 /// The fee Token-2022 will withhold from a transfer of `amount` during
@@ -20,8 +14,8 @@ use {
 /// A fee change only takes effect two epochs after it is set, so the mint
 /// holds two fees at once. `calculate_epoch_fee` picks the one that applies.
 pub fn expected_fee(mint_data: &[u8], epoch: u64, amount: u64) -> Result<u64, ProgramError> {
-    let mint = StateWithExtensions::<Mint>::unpack(mint_data)?;
-    mint.get_extension::<TransferFeeConfig>()?
+    read_mint(mint_data)?
+        .transfer_fee
         .calculate_epoch_fee(epoch, amount)
         .ok_or(ProgramError::ArithmeticOverflow)
 }
@@ -41,10 +35,11 @@ pub fn transfer_with_fee(
     authority: &Pubkey,
     amount: u64,
 ) -> Result<Instruction, ProgramError> {
-    let decimals = StateWithExtensions::<Mint>::unpack(mint_data)?
-        .base
-        .decimals;
-    let fee = expected_fee(mint_data, current_epoch, amount)?;
+    let mint_info = read_mint(mint_data)?;
+    let fee = mint_info
+        .transfer_fee
+        .calculate_epoch_fee(current_epoch, amount)
+        .ok_or(ProgramError::ArithmeticOverflow)?;
     transfer_checked_with_fee(
         &TOKEN_2022_PROGRAM_ID,
         source,
@@ -53,7 +48,7 @@ pub fn transfer_with_fee(
         authority,
         &[],
         amount,
-        decimals,
+        mint_info.decimals,
         fee,
     )
 }

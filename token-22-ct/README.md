@@ -6,11 +6,11 @@ Assignment: issue a stablecoin that charges a fee on every transfer, keeps new a
 
 ## Status
 
-Tasks 1 and 2 are done. The rest is not started.
+Tasks 1 to 3 are done. The rest is not started.
 
 - [x] 1. Mint with TransferFeeConfig, MetadataPointer, DefaultAccountState (frozen) and MintCloseAuthority
 - [x] 2. Transfer with `transfer_checked_with_fee`, fee from `calculate_epoch_fee`
-- [ ] 3. Read mint and account state through `StateWithExtensions`
+- [x] 3. Read mint and account state through `StateWithExtensions`
 - [ ] 4. Thaw one account after KYC
 - [ ] 5. Re-issue the mint with PermanentDelegate and confidential transfers (manual approval)
 - [ ] 6. Confidential lifecycle: configure, deposit, apply pending balance, transfer, withdraw
@@ -52,6 +52,17 @@ Why this instruction and not the other two:
 
 Why the fee is recomputed for the current epoch on every call: a fee change takes effect two epochs after the issuer sets it, so the mint holds the old and the new fee side by side. A rate that was read once and cached is wrong from that epoch on. One test builds a transfer before the change applies and sends it after, and gets `FeeMismatch`.
 
+## Reading state (task 3)
+
+[`state.rs`](stablecoin/src/state.rs) is the only module that unpacks account data, and it only uses `StateWithExtensions`. `read_mint` and `read_token_account` return the base fields together with what the extensions hold: the fee schedule, the metadata, the default account state, the close authority, and the fee withheld on a token account.
+
+Why not a raw unpack:
+
+- `Mint::unpack` and `Account::unpack` reject any account that carries extensions, because the length isn't the base length.
+- Unpacking only the base bytes does work, and that is the trap. It reads the balance but not the withheld fee, and it never checks the byte that says whether the account is a mint or a token account. `StateWithExtensions` checks it, so a token account can't be read as a mint.
+
+A test scans `stablecoin/src` and fails if any file other than `state.rs` unpacks state, or if `state.rs` does it another way.
+
 ## Layout
 
 ```
@@ -62,12 +73,14 @@ token-22-ct/
     ├── src/
     │   ├── lib.rs
     │   ├── mint.rs         task 1
-    │   └── transfer.rs     task 2
+    │   ├── transfer.rs     task 2
+    │   └── state.rs        task 3
     └── tests/
         ├── common/mod.rs   LiteSVM harness and issuer fixtures
         ├── harness.rs      checks the test validator itself
         ├── task1_mint.rs
-        └── task2_transfer_fee.rs
+        ├── task2_transfer_fee.rs
+        └── task3_state.rs
 ```
 
 Each task adds a module to `stablecoin/src` and a test file to `stablecoin/tests`.

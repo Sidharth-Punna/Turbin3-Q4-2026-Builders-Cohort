@@ -19,14 +19,12 @@ use {
         address::get_associated_token_address_with_program_id,
         instruction::create_associated_token_account,
     },
-    spl_token_2022_interface::{
-        extension::{
-            transfer_fee::TransferFeeAmount, BaseStateWithExtensions, StateWithExtensions,
-        },
-        instruction::{mint_to, thaw_account},
-        state::Account,
+    spl_token_2022_interface::instruction::{mint_to, thaw_account},
+    stablecoin::{
+        mint::MintConfig,
+        state::{read_mint, read_token_account, MintInfo, TokenAccountInfo},
+        TOKEN_2022_PROGRAM_ID,
     },
-    stablecoin::{mint::MintConfig, TOKEN_2022_PROGRAM_ID},
 };
 
 pub const LAMPORTS_PER_SOL: u64 = 1_000_000_000;
@@ -200,24 +198,24 @@ pub fn mint_tokens(
     send(svm, payer, &[&issuer.mint_authority], &[mint_to]).unwrap();
 }
 
+/// Reads the mint from the chain.
+pub fn mint_info(svm: &LiteSVM, mint: &Pubkey) -> MintInfo {
+    read_mint(&svm.get_account(mint).unwrap().data).unwrap()
+}
+
+/// Reads a token account from the chain.
+pub fn token_account(svm: &LiteSVM, account: &Pubkey) -> TokenAccountInfo {
+    read_token_account(&svm.get_account(account).unwrap().data).unwrap()
+}
+
 /// The spendable balance of a token account, in base units.
 pub fn balance(svm: &LiteSVM, account: &Pubkey) -> u64 {
-    let data = svm.get_account(account).unwrap().data;
-    StateWithExtensions::<Account>::unpack(&data)
-        .unwrap()
-        .base
-        .amount
+    token_account(svm, account).amount
 }
 
 /// The transfer fees withheld on a token account, in base units.
 pub fn withheld_fee(svm: &LiteSVM, account: &Pubkey) -> u64 {
-    let data = svm.get_account(account).unwrap().data;
-    let state = StateWithExtensions::<Account>::unpack(&data).unwrap();
-    state
-        .get_extension::<TransferFeeAmount>()
-        .unwrap()
-        .withheld_amount
-        .into()
+    token_account(svm, account).withheld_fee
 }
 
 /// The cluster's current epoch.
