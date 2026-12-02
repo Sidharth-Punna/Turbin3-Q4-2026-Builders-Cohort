@@ -1,13 +1,15 @@
 use anchor_lang::prelude::*;
 use mpl_core::{
     ID as MPL_CORE_ID,
-    accounts::{BaseAssetV1, BaseCollectionV1}, 
-    fetch_plugin, 
-    instructions::{AddPluginV1CpiBuilder, UpdatePluginV1CpiBuilder}, 
-    types::{Attribute, Attributes, FreezeDelegate, Plugin, PluginAuthority, PluginType, UpdateAuthority}
+    accounts::BaseAssetV1,
+    fetch_plugin,
+    instructions::{AddPluginV1CpiBuilder, UpdatePluginV1CpiBuilder},
+    types::{Attributes, FreezeDelegate, Plugin, PluginAuthority, PluginType}
 };
+use crate::constants::{LAST_CLAIMED_AT, STAKED, STAKED_AT};
 use crate::state::Config;
 use crate::errors::StakingError;
+use crate::utils::{attribute_value, set_attribute, verify_asset};
 
 #[derive(Accounts)]
 pub struct Stake<'info> {
@@ -37,13 +39,8 @@ pub struct Stake<'info> {
 }
 impl<'info> Stake<'info> {
     pub fn stake(&mut self, bumps: &StakeBumps) -> Result<()> {
-        
-        // Verify NFT owner and update authority
-        let base_asset = BaseAssetV1::try_from(&self.nft.to_account_info())?;
-        require!(base_asset.owner == self.user.key(), StakingError::InvalidOwner);
-        require!(base_asset.update_authority == UpdateAuthority::Collection(self.collection.key()), StakingError::InvalidAuthority);
-        let base_collection = BaseCollectionV1::try_from(&self.collection.to_account_info())?;
-        require!(base_collection.update_authority == self.update_authority.key(), StakingError::InvalidAuthority);
+
+        verify_asset(&self.nft, &self.collection, &self.update_authority.key(), &self.user.key())?;
 
         // Signer seeds for the update authority
         let collection_key = self.collection.key();
@@ -53,81 +50,39 @@ impl<'info> Stake<'info> {
             &[bumps.update_authority],
         ];
 
-        // Get the current time
-        let current_time = Clock::get()?.unix_timestamp;
+        let current_time = Clock::get()?.unix_timestamp.to_string();
 
-        // Check if the NFT has the attribute plugin already added
-        match fetch_plugin::<BaseAssetV1, Attributes>(&self.nft.to_account_info(), PluginType::Attributes) {
-            Err(_) => {
-                // Add the attribute plugin to the NFT if it doesn't have it yet ('staked' and 'staked_at' attributes)
-                AddPluginV1CpiBuilder::new(&self.mpl_core_program.to_account_info())
-                    .asset(&self.nft.to_account_info())
-                    .collection(Some(&self.collection.to_account_info()))
-                    .payer(&self.user.to_account_info())
-                    .authority(Some(&self.update_authority.to_account_info()))
-                    .system_program(&self.system_program.to_account_info())
-                    .plugin(Plugin::Attributes(
-                        Attributes { 
-                            attribute_list: vec![
-                                Attribute { 
-                                    key: "staked".to_string(), 
-                                    value: "true".to_string() 
-                                },
-                                Attribute { 
-                                    key: "staked_at".to_string(), 
-                                    value: current_time.to_string() 
-                                },
-                            ] 
-                        }
-                    ))
-                    .init_authority(PluginAuthority::UpdateAuthority)
-                    .invoke_signed(&[signer_seeds])?;
-            }
-            Ok((_, fetched_attribute_list, _)) => {
-                // Verify the fetched attribute list has the 'staked' and 'staked_at' attributes
-                let mut attribute_list: Vec<Attribute> = Vec::new();
-                let mut staked = false;
-                let mut staked_at = false;
-                for attribute in fetched_attribute_list.attribute_list {
-                    if attribute.key == "staked" {
-                        require!(attribute.value == "false", StakingError::AlreadyStaked);
-                        attribute_list.push(Attribute { 
-                            key: "staked".to_string(), 
-                            value: "true".to_string() 
-                        });
-                        staked = true;
-                    }else if attribute.key == "staked_at" {
-                        attribute_list.push(Attribute { 
-                            key: "staked_at".to_string(), 
-                            value: current_time.to_string() 
-                        });
-                        staked_at = true;
-                    }else {
-                        attribute_list.push(attribute);
-                    }
-                }
-                // Add the 'staked' and 'staked_at' attributes if they don't exist
-                if !staked {
-                    attribute_list.push(Attribute { 
-                        key: "staked".to_string(), 
-                        value: "true".to_string() 
-                    });
-                }
-                if !staked_at {
-                    attribute_list.push(Attribute { 
-                        key: "staked_at".to_string(), 
-                        value: current_time.to_string() 
-                    });
-                }
-                UpdatePluginV1CpiBuilder::new(&self.mpl_core_program.to_account_info())
-                    .asset(&self.nft.to_account_info())
-                    .collection(Some(&self.collection.to_account_info()))
-                    .payer(&self.user.to_account_info())
-                    .authority(Some(&self.update_authority.to_account_info()))
-                    .system_program(&self.system_program.to_account_info())
-                    .plugin(Plugin::Attributes( Attributes { attribute_list }))
-                    .invoke_signed(&[signer_seeds])?;
-            }
+        // Set 'staked', 'staked_at' and 'last_claimed_at', keeping any other attributes
+        let existing = fetch_plugin::<BaseAssetV1, Attributes>(&self.nft.to_account_info(), PluginType::Attributes).ok();
+        let has_attributes = existing.is_some();
+        let mut attribute_list = existing.map(|(_, attributes, _)| attributes.attribute_list).unwrap_or_default();
+        if let Some(staked) = attribute_value(&attribute_list, STAKED) {
+            require!(staked == "false", StakingError::AlreadyStaked);
+        }
+        set_attribute(&mut attribute_list, STAKED, "true".to_string());
+        set_attribute(&mut attribute_list, STAKED_AT, current_time.clone());
+        set_attribute(&mut attribute_list, LAST_CLAIMED_AT, current_time);
+        let attributes = Plugin::Attributes(Attributes { attribute_list });
+
+        if has_attributes {
+            UpdatePluginV1CpiBuilder::new(&self.mpl_core_program.to_account_info())
+                .asset(&self.nft.to_account_info())
+                .collection(Some(&self.collection.to_account_info()))
+                .payer(&self.user.to_account_info())
+                .authority(Some(&self.update_authority.to_account_info()))
+                .system_program(&self.system_program.to_account_info())
+                .plugin(attributes)
+                .invoke_signed(&[signer_seeds])?;
+        } else {
+            AddPluginV1CpiBuilder::new(&self.mpl_core_program.to_account_info())
+                .asset(&self.nft.to_account_info())
+                .collection(Some(&self.collection.to_account_info()))
+                .payer(&self.user.to_account_info())
+                .authority(Some(&self.update_authority.to_account_info()))
+                .system_program(&self.system_program.to_account_info())
+                .plugin(attributes)
+                .init_authority(PluginAuthority::UpdateAuthority)
+                .invoke_signed(&[signer_seeds])?;
         }
 
         // Freeze the NFT (check if FreezeDelegate already exists from a previous stake)

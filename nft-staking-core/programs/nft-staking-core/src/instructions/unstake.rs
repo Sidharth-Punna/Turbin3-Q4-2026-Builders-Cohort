@@ -1,17 +1,16 @@
 use anchor_lang::prelude::*;
-use anchor_spl::{token_interface::{Mint, TokenInterface, TokenAccount, MintToChecked, mint_to_checked}, associated_token::AssociatedToken};
+use anchor_spl::{token_interface::{Mint, TokenInterface, TokenAccount}, associated_token::AssociatedToken};
 use mpl_core::{
     ID as MPL_CORE_ID,
-    accounts::{BaseAssetV1, BaseCollectionV1}, 
-    fetch_plugin, 
+    accounts::BaseAssetV1,
+    fetch_plugin,
     instructions::UpdatePluginV1CpiBuilder,
-    types::{Attribute, Attributes, FreezeDelegate, Plugin, PluginType, UpdateAuthority}
+    types::{Attributes, FreezeDelegate, Plugin, PluginType}
 };
+use crate::constants::{LAST_CLAIMED_AT, STAKED, STAKED_AT};
 use crate::state::Config;
 use crate::errors::StakingError;
-
-// Constant for time calculations
-const SECONDS_PER_DAY: i64 = 86400;
+use crate::utils::{attribute_value, full_days_since, mint_rewards, parse_timestamp, set_attribute, verify_asset};
 
 #[derive(Accounts)]
 pub struct Unstake<'info> {
@@ -29,7 +28,7 @@ pub struct Unstake<'info> {
     )]
     pub config: Account<'info, Config>,
     #[account(
-        mut, 
+        mut,
         seeds = [b"rewards", config.key().as_ref()],
         bump = config.rewards_bump
     )]
@@ -56,13 +55,8 @@ pub struct Unstake<'info> {
 }
 impl<'info> Unstake<'info> {
     pub fn unstake(&mut self, bumps: &UnstakeBumps) -> Result<()> {
-        
-        // Verify NFT owner and update authority
-        let base_asset = BaseAssetV1::try_from(&self.nft.to_account_info())?;
-        require!(base_asset.owner == self.user.key(), StakingError::InvalidOwner);
-        require!(base_asset.update_authority == UpdateAuthority::Collection(self.collection.key()), StakingError::InvalidAuthority);
-        let base_collection = BaseCollectionV1::try_from(&self.collection.to_account_info())?;
-        require!(base_collection.update_authority == self.update_authority.key(), StakingError::InvalidAuthority);
+
+        verify_asset(&self.nft, &self.collection, &self.update_authority.key(), &self.user.key())?;
 
         // Signer seeds for the update authority
         let collection_key = self.collection.key();
@@ -72,64 +66,29 @@ impl<'info> Unstake<'info> {
             &[bumps.update_authority],
         ];
 
-        // Get current timestamp
         let current_timestamp = Clock::get()?.unix_timestamp;
 
-        // Check if the NFT has the attribute plugin already added - return error if not
-        let fetched_attribute_list = match fetch_plugin::<BaseAssetV1, Attributes>(&self.nft.to_account_info(), PluginType::Attributes) {
-            Err(_) => {
-                return Err(StakingError::NotStaked.into());
-            }
-            Ok((_, attributes, _)) => attributes,
-        };
+        let (_, attributes, _) = fetch_plugin::<BaseAssetV1, Attributes>(&self.nft.to_account_info(), PluginType::Attributes)
+            .map_err(|_| StakingError::NotStaked)?;
+        let mut attribute_list = attributes.attribute_list;
+        require!(attribute_value(&attribute_list, STAKED) == Some("true"), StakingError::NotStaked);
 
-        // Extract and validate staking attributes
-        let mut attribute_list: Vec<Attribute> = Vec::with_capacity(fetched_attribute_list.attribute_list.len());
-        let mut staked_value: Option<&str> = None;
-        let mut staked_at_value: Option<&str> = None;
-        
-        for attribute in &fetched_attribute_list.attribute_list {
-            match attribute.key.as_str() {
-                "staked" => {
-                    staked_value = Some(&attribute.value);
-                    attribute_list.push(Attribute { 
-                        key: "staked".to_string(), 
-                        value: "false".to_string() 
-                    });
-                }
-                "staked_at" => {
-                    staked_at_value = Some(&attribute.value);
-                    attribute_list.push(Attribute { 
-                        key: "staked_at".to_string(), 
-                        value: "0".to_string() 
-                    });
-                }
-                _ => {
-                    attribute_list.push(attribute.clone());
-                }
-            }
-        }
+        // The freeze period counts from 'staked_at'; rewards count from the last claim
+        let staked_at = parse_timestamp(attribute_value(&attribute_list, STAKED_AT))?;
+        let last_claimed_at = parse_timestamp(
+            attribute_value(&attribute_list, LAST_CLAIMED_AT).or(attribute_value(&attribute_list, STAKED_AT))
+        )?;
 
-        require!(staked_value == Some("true"), StakingError::NotStaked);
-        
-        let staked_at_timestamp = staked_at_value
-            .ok_or(StakingError::InvalidTimestamp)?
-            .parse::<i64>()
-            .map_err(|_| StakingError::InvalidTimestamp)?;
-
-        // Calculate staked time in days
-        let elapsed_seconds = current_timestamp
-            .checked_sub(staked_at_timestamp)
-            .ok_or(StakingError::InvalidTimestamp)?;
-        
-        let staked_time_days = elapsed_seconds
-            .checked_div(SECONDS_PER_DAY)
-            .ok_or(StakingError::InvalidTimestamp)?;
-
+        let staked_time_days = full_days_since(staked_at, current_timestamp)?;
         require!(staked_time_days > 0, StakingError::FreezePeriodNotElapsed);
         require!(staked_time_days >= self.config.freeze_period as i64, StakingError::FreezePeriodNotElapsed);
 
+        let unclaimed_days = full_days_since(last_claimed_at, current_timestamp)?;
+
         // Update the NFT attributes with reset values
+        set_attribute(&mut attribute_list, STAKED, "false".to_string());
+        set_attribute(&mut attribute_list, STAKED_AT, "0".to_string());
+        set_attribute(&mut attribute_list, LAST_CLAIMED_AT, "0".to_string());
         UpdatePluginV1CpiBuilder::new(&self.mpl_core_program.to_account_info())
             .asset(&self.nft.to_account_info())
             .collection(Some(&self.collection.to_account_info()))
@@ -138,7 +97,7 @@ impl<'info> Unstake<'info> {
             .system_program(&self.system_program.to_account_info())
             .plugin(Plugin::Attributes( Attributes { attribute_list }))
             .invoke_signed(&[signer_seeds])?;
-        
+
         // Unfreeze the NFT (Thaw the asset)
         UpdatePluginV1CpiBuilder::new(&self.mpl_core_program.to_account_info())
             .asset(&self.nft.to_account_info())
@@ -149,29 +108,14 @@ impl<'info> Unstake<'info> {
             .plugin(Plugin::FreezeDelegate(FreezeDelegate { frozen: false }))
             .invoke_signed(&[signer_seeds])?;
 
-        // Calculate rewards to the user
-        let amount = (staked_time_days as u64)
-            .checked_mul(self.config.points_per_stake as u64)
-            .ok_or(StakingError::Overflow)?;
-
-        // Prepare signer seeds for config PDA
-        let config_seeds = &[
-            b"config",
-            collection_key.as_ref(),
-            &[self.config.config_bump],
-        ];
-        let config_signer_seeds = &[&config_seeds[..]];
-        
-        // Mint rewards tokens to user's ATA
-        let cpi_program = self.token_program.to_account_info();
-        let cpi_accounts = MintToChecked {
-            mint: self.rewards_mint.to_account_info(),
-            to: self.user_rewards_ata.to_account_info(),
-            authority: self.config.to_account_info(),
-        };
-        let cpi_ctx = CpiContext::new_with_signer(cpi_program, cpi_accounts, config_signer_seeds);
-        mint_to_checked(cpi_ctx, amount, self.rewards_mint.decimals)?;
-        
-        Ok(())
+        // Mint the rewards not claimed yet to the user's ATA
+        mint_rewards(
+            unclaimed_days as u64,
+            &self.config,
+            &collection_key,
+            &self.rewards_mint,
+            &self.user_rewards_ata,
+            &self.token_program,
+        )
     }
 }

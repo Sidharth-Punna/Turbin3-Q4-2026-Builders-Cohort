@@ -3,6 +3,8 @@ use anchor_lang::prelude::*;
 mod state;
 mod instructions;
 mod errors;
+mod constants;
+mod utils;
 use instructions::*;
 
 declare_id!("7puvBVcvdUkzRrEaLvsfoYQ1toh8Qzap55GUCLSny2q2");
@@ -29,6 +31,10 @@ pub mod nft_staking_core {
 
     pub fn unstake(ctx: Context<Unstake>) -> Result<()> {
         ctx.accounts.unstake(&ctx.bumps)
+    }
+
+    pub fn claim_rewards(ctx: Context<ClaimRewards>) -> Result<()> {
+        ctx.accounts.claim_rewards(&ctx.bumps)
     }
 
 }
