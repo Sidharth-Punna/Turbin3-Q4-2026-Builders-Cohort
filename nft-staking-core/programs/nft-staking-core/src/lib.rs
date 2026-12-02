@@ -37,4 +37,8 @@ pub mod nft_staking_core {
         ctx.accounts.claim_rewards(&ctx.bumps)
     }
 
+    pub fn burn_staked_nft(ctx: Context<BurnStakedNft>) -> Result<()> {
+        ctx.accounts.burn_staked_nft(&ctx.bumps)
+    }
+
 }

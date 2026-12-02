@@ -18,4 +18,6 @@ pub enum StakingError {
     Overflow,
     #[msg("No full day of rewards to claim yet")]
     NothingToClaim,
+    #[msg("The NFT's BurnDelegate belongs to someone else")]
+    BurnDelegateTaken,
 }

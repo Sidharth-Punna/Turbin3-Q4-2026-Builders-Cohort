@@ -4,7 +4,7 @@ use mpl_core::{
     accounts::BaseAssetV1,
     fetch_plugin,
     instructions::{AddPluginV1CpiBuilder, UpdatePluginV1CpiBuilder},
-    types::{Attributes, FreezeDelegate, Plugin, PluginAuthority, PluginType}
+    types::{Attributes, BurnDelegate, FreezeDelegate, Plugin, PluginAuthority, PluginType}
 };
 use crate::constants::{LAST_CLAIMED_AT, STAKED, STAKED_AT};
 use crate::state::Config;
@@ -83,6 +83,26 @@ impl<'info> Stake<'info> {
                 .plugin(attributes)
                 .init_authority(PluginAuthority::UpdateAuthority)
                 .invoke_signed(&[signer_seeds])?;
+        }
+
+        // Make the update authority PDA the BurnDelegate, so burn_staked_nft can burn the NFT.
+        // It's an owner-managed plugin, so the owner signs. Unstake removes it again
+        match fetch_plugin::<BaseAssetV1, BurnDelegate>(&self.nft.to_account_info(), PluginType::BurnDelegate) {
+            Err(_) => {
+                AddPluginV1CpiBuilder::new(&self.mpl_core_program.to_account_info())
+                    .asset(&self.nft.to_account_info())
+                    .collection(Some(&self.collection.to_account_info()))
+                    .payer(&self.user.to_account_info())
+                    .authority(Some(&self.user.to_account_info()))
+                    .system_program(&self.system_program.to_account_info())
+                    .plugin(Plugin::BurnDelegate(BurnDelegate {}))
+                    .init_authority(PluginAuthority::UpdateAuthority)
+                    .invoke()?;
+            }
+            // A BurnDelegate someone else holds could burn the NFT behind the program's back
+            Ok((authority, _, _)) => {
+                require!(authority == PluginAuthority::UpdateAuthority, StakingError::BurnDelegateTaken);
+            }
         }
 
         // Freeze the NFT (check if FreezeDelegate already exists from a previous stake)

@@ -4,8 +4,8 @@ use mpl_core::{
     ID as MPL_CORE_ID,
     accounts::BaseAssetV1,
     fetch_plugin,
-    instructions::UpdatePluginV1CpiBuilder,
-    types::{Attributes, FreezeDelegate, Plugin, PluginType}
+    instructions::{RemovePluginV1CpiBuilder, UpdatePluginV1CpiBuilder},
+    types::{Attributes, BurnDelegate, FreezeDelegate, Plugin, PluginType}
 };
 use crate::constants::{LAST_CLAIMED_AT, STAKED, STAKED_AT};
 use crate::state::Config;
@@ -107,6 +107,18 @@ impl<'info> Unstake<'info> {
             .system_program(&self.system_program.to_account_info())
             .plugin(Plugin::FreezeDelegate(FreezeDelegate { frozen: false }))
             .invoke_signed(&[signer_seeds])?;
+
+        // Remove the BurnDelegate that stake added: once unstaked, only the owner can burn the NFT
+        if fetch_plugin::<BaseAssetV1, BurnDelegate>(&self.nft.to_account_info(), PluginType::BurnDelegate).is_ok() {
+            RemovePluginV1CpiBuilder::new(&self.mpl_core_program.to_account_info())
+                .asset(&self.nft.to_account_info())
+                .collection(Some(&self.collection.to_account_info()))
+                .payer(&self.user.to_account_info())
+                .authority(Some(&self.user.to_account_info()))
+                .system_program(&self.system_program.to_account_info())
+                .plugin_type(PluginType::BurnDelegate)
+                .invoke()?;
+        }
 
         // Mint the rewards not claimed yet to the user's ATA
         mint_rewards(

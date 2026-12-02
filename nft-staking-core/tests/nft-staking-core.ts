@@ -9,6 +9,7 @@ import { expect } from "chai";
 const SECONDS_PER_DAY = 86400;
 const POINTS_PER_STAKED_NFT_PER_DAY = 10_000_000;
 const FREEZE_PERIOD_IN_DAYS = 7;
+const BURN_BONUS_DAYS = 100;
 
 describe("nft-staking-core", () => {
   // Configure the client to use the local cluster.
@@ -195,6 +196,8 @@ describe("nft-staking-core", () => {
     stakedAt = Number(attribute(attributes, "staked_at"));
     expect(attribute(attributes, "last_claimed_at")).to.equal(String(stakedAt));
     expect(asset.freezeDelegate?.frozen).to.equal(true);
+    // The program's update authority PDA can burn it while it's staked
+    expect(asset.burnDelegate?.authority.type).to.equal("UpdateAuthority");
   });
 
   it("Stake a second NFT", async () => {
@@ -255,11 +258,29 @@ describe("nft-staking-core", () => {
     expect(attribute(attributes, "staked_at")).to.equal("0");
     expect(attribute(attributes, "last_claimed_at")).to.equal("0");
     expect(asset.freezeDelegate?.frozen).to.equal(false);
+    expect(asset.burnDelegate).to.be.undefined;
     console.log("User rewards balance", (await rewardsBalance()) / 1e6);
   });
 
   it("Can't claim from an NFT that isn't staked", async () => {
     await expectError(program.methods.claimRewards().accountsPartial(rewardAccounts(nft)).rpc(), "NotStaked");
+  });
+
+  it("Can't burn an NFT that isn't staked", async () => {
+    await expectError(program.methods.burnStakedNft().accountsPartial(rewardAccounts(nft)).rpc(), "NotStaked");
+  });
+
+  it("Burn a staked NFT for the bonus", async () => {
+    // Staked about 10.2 days ago and never claimed: 10 days of rewards plus the bonus
+    const before = await rewardsBalance();
+    const tx = await program.methods.burnStakedNft().accountsPartial(rewardAccounts(burnNft)).rpc();
+    console.log("\nYour transaction signature", tx);
+    expect((await rewardsBalance()) - before).to.equal(daysOfRewards(10 + BURN_BONUS_DAYS));
+
+    // Metaplex Core leaves a burned asset as one byte, Key::Uninitialized
+    const info = await provider.connection.getAccountInfo(burnNft);
+    expect(info === null || (info.data.length === 1 && info.data[0] === 0)).to.equal(true);
+    console.log("User rewards balance", (await rewardsBalance()) / 1e6);
   });
 
   it("Stake the NFT again", async () => {
@@ -271,5 +292,10 @@ describe("nft-staking-core", () => {
     expect(Number(attribute(attributes, "staked_at"))).to.be.greaterThan(stakedAt + 10 * SECONDS_PER_DAY);
     expect(attribute(attributes, "last_claimed_at")).to.equal(attribute(attributes, "staked_at"));
     expect(asset.freezeDelegate?.frozen).to.equal(true);
+    expect(asset.burnDelegate?.authority.type).to.equal("UpdateAuthority");
+  });
+
+  it("Can't burn before the freeze period ends", async () => {
+    await expectError(program.methods.burnStakedNft().accountsPartial(rewardAccounts(nft)).rpc(), "FreezePeriodNotElapsed");
   });
 });
