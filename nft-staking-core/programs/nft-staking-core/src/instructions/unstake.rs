@@ -10,7 +10,7 @@ use mpl_core::{
 use crate::constants::{LAST_CLAIMED_AT, STAKED, STAKED_AT};
 use crate::state::Config;
 use crate::errors::StakingError;
-use crate::utils::{attribute_value, full_days_since, mint_rewards, parse_timestamp, set_attribute, verify_asset};
+use crate::utils::{adjust_total_staked, attribute_value, full_days_since, mint_rewards, parse_timestamp, set_attribute, verify_asset};
 
 #[derive(Accounts)]
 pub struct Unstake<'info> {
@@ -119,6 +119,16 @@ impl<'info> Unstake<'info> {
                 .plugin_type(PluginType::BurnDelegate)
                 .invoke()?;
         }
+
+        adjust_total_staked(
+            -1,
+            &self.collection,
+            &self.update_authority,
+            &self.user,
+            &self.system_program,
+            &self.mpl_core_program,
+            signer_seeds,
+        )?;
 
         // Mint the rewards not claimed yet to the user's ATA
         mint_rewards(

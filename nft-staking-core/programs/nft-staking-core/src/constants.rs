@@ -7,3 +7,6 @@ pub const BURN_BONUS_DAYS: u64 = 100;
 pub const STAKED: &str = "staked";
 pub const STAKED_AT: &str = "staked_at";
 pub const LAST_CLAIMED_AT: &str = "last_claimed_at";
+
+// Attribute kept on the collection
+pub const TOTAL_STAKED: &str = "total_staked";

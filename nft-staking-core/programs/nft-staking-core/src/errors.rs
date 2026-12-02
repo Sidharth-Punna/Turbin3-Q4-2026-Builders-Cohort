@@ -20,4 +20,6 @@ pub enum StakingError {
     NothingToClaim,
     #[msg("The NFT's BurnDelegate belongs to someone else")]
     BurnDelegateTaken,
+    #[msg("The collection's total_staked attribute is not a number")]
+    InvalidTotalStaked,
 }

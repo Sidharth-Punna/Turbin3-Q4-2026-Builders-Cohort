@@ -2,9 +2,11 @@ use anchor_lang::prelude::*;
 use anchor_spl::token_interface::{mint_to_checked, Mint, MintToChecked, TokenAccount, TokenInterface};
 use mpl_core::{
     accounts::{BaseAssetV1, BaseCollectionV1},
-    types::{Attribute, UpdateAuthority},
+    fetch_plugin,
+    instructions::{AddCollectionPluginV1CpiBuilder, UpdateCollectionPluginV1CpiBuilder},
+    types::{Attribute, Attributes, Plugin, PluginAuthority, PluginType, UpdateAuthority},
 };
-use crate::constants::SECONDS_PER_DAY;
+use crate::constants::{SECONDS_PER_DAY, TOTAL_STAKED};
 use crate::errors::StakingError;
 use crate::state::Config;
 
@@ -76,4 +78,50 @@ pub fn mint_rewards<'info>(
     };
     let cpi_ctx = CpiContext::new_with_signer(token_program.to_account_info(), cpi_accounts, signer_seeds);
     mint_to_checked(cpi_ctx, amount, rewards_mint.decimals)
+}
+
+/// Adds `delta` (+1 on stake, -1 on unstake or burn) to the collection's
+/// "total_staked" attribute, keeping any other collection attributes.
+pub fn adjust_total_staked<'info>(
+    delta: i64,
+    collection: &AccountInfo<'info>,
+    update_authority: &AccountInfo<'info>,
+    payer: &AccountInfo<'info>,
+    system_program: &AccountInfo<'info>,
+    mpl_core_program: &AccountInfo<'info>,
+    signer_seeds: &[&[u8]],
+) -> Result<()> {
+    let existing = fetch_plugin::<BaseCollectionV1, Attributes>(collection, PluginType::Attributes).ok();
+    let has_attributes = existing.is_some();
+    let mut attribute_list = existing.map(|(_, attributes, _)| attributes.attribute_list).unwrap_or_default();
+
+    let total_staked = match attribute_value(&attribute_list, TOTAL_STAKED) {
+        Some(value) => value.parse::<u64>().map_err(|_| StakingError::InvalidTotalStaked)?,
+        None => 0,
+    };
+    // Saturating, so a counter that was never set can't block an unstake
+    let total_staked = total_staked.saturating_add_signed(delta);
+    set_attribute(&mut attribute_list, TOTAL_STAKED, total_staked.to_string());
+    let plugin = Plugin::Attributes(Attributes { attribute_list });
+
+    // The collection's update authority is the PDA, and so is the plugin's authority
+    if has_attributes {
+        UpdateCollectionPluginV1CpiBuilder::new(mpl_core_program)
+            .collection(collection)
+            .payer(payer)
+            .authority(Some(update_authority))
+            .system_program(system_program)
+            .plugin(plugin)
+            .invoke_signed(&[signer_seeds])?;
+    } else {
+        AddCollectionPluginV1CpiBuilder::new(mpl_core_program)
+            .collection(collection)
+            .payer(payer)
+            .authority(Some(update_authority))
+            .system_program(system_program)
+            .plugin(plugin)
+            .init_authority(PluginAuthority::UpdateAuthority)
+            .invoke_signed(&[signer_seeds])?;
+    }
+    Ok(())
 }

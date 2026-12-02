@@ -2,7 +2,7 @@ import * as anchor from "@coral-xyz/anchor";
 import { Program } from "@coral-xyz/anchor";
 import { NftStakingCore } from "../target/types/nft_staking_core";
 import { Keypair, PublicKey, SystemProgram, SYSVAR_CLOCK_PUBKEY } from "@solana/web3.js";
-import { AssetV1, deserializeAssetV1, MPL_CORE_PROGRAM_ID } from "@metaplex-foundation/mpl-core";
+import { AssetV1, CollectionV1, deserializeAssetV1, deserializeCollectionV1, MPL_CORE_PROGRAM_ID } from "@metaplex-foundation/mpl-core";
 import { ASSOCIATED_TOKEN_PROGRAM_ID, getAssociatedTokenAddressSync, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { expect } from "chai";
 
@@ -81,6 +81,15 @@ describe("nft-staking-core", () => {
     return deserializeAssetV1({ publicKey: address.toBase58(), data: new Uint8Array(info!.data) } as any);
   }
 
+  async function fetchCollection(): Promise<CollectionV1> {
+    const info = await provider.connection.getAccountInfo(collection);
+    return deserializeCollectionV1({ publicKey: collection.toBase58(), data: new Uint8Array(info!.data) } as any);
+  }
+
+  async function totalStaked(): Promise<string | undefined> {
+    return attribute((await fetchCollection()).attributes?.attributeList, "total_staked");
+  }
+
   function attribute(list: { key: string; value: string }[] | undefined, key: string): string | undefined {
     return list?.find((a) => a.key === key)?.value;
   }
@@ -138,7 +147,7 @@ describe("nft-staking-core", () => {
   }
 
   it("Create a collection", async () => {
-    const tx = await program.methods.createCollection("Test Collection", "https://example.com/collection")
+    await program.methods.createCollection("Test Collection", "https://example.com/collection")
     .accountsPartial({
       payer: user,
       collection,
@@ -148,8 +157,7 @@ describe("nft-staking-core", () => {
     })
     .signers([collectionKeypair])
     .rpc();
-    console.log("\nYour transaction signature", tx);
-    console.log("Collection address", collection.toBase58());
+    expect(await totalStaked()).to.equal("0");
   });
 
   it("Mint two NFTs", async () => {
@@ -166,12 +174,10 @@ describe("nft-staking-core", () => {
       .signers([keypair])
       .rpc();
     }
-    console.log("\nNFT address", nft.toBase58());
-    console.log("NFT to burn address", burnNft.toBase58());
   });
 
   it("Initialize stake config", async () => {
-    const tx = await program.methods.initializeConfig(POINTS_PER_STAKED_NFT_PER_DAY, FREEZE_PERIOD_IN_DAYS)
+    await program.methods.initializeConfig(POINTS_PER_STAKED_NFT_PER_DAY, FREEZE_PERIOD_IN_DAYS)
     .accountsPartial({
       admin: user,
       collection,
@@ -182,13 +188,10 @@ describe("nft-staking-core", () => {
       tokenProgram: TOKEN_PROGRAM_ID,
     })
     .rpc();
-    console.log("\nYour transaction signature", tx);
-    console.log("Rewards mint address", rewardsMint.toBase58());
   });
 
   it("Stake an NFT", async () => {
-    const tx = await program.methods.stake().accountsPartial(stakeAccounts(nft)).rpc();
-    console.log("\nYour transaction signature", tx);
+    await program.methods.stake().accountsPartial(stakeAccounts(nft)).rpc();
 
     const asset = await fetchAsset(nft);
     const attributes = asset.attributes?.attributeList;
@@ -198,15 +201,18 @@ describe("nft-staking-core", () => {
     expect(asset.freezeDelegate?.frozen).to.equal(true);
     // The program's update authority PDA can burn it while it's staked
     expect(asset.burnDelegate?.authority.type).to.equal("UpdateAuthority");
+    expect(await totalStaked()).to.equal("1");
   });
 
   it("Stake a second NFT", async () => {
     await program.methods.stake().accountsPartial(stakeAccounts(burnNft)).rpc();
     expect((await fetchAsset(burnNft)).freezeDelegate?.frozen).to.equal(true);
+    expect(await totalStaked()).to.equal("2");
   });
 
   it("Can't stake an NFT that is already staked", async () => {
     await expectError(program.methods.stake().accountsPartial(stakeAccounts(nft)).rpc(), "AlreadyStaked");
+    expect(await totalStaked()).to.equal("2");
   });
 
   it("Can't claim before a full day has passed", async () => {
@@ -220,12 +226,12 @@ describe("nft-staking-core", () => {
   it("Claim rewards without unstaking", async () => {
     // 8.5 days in: 8 whole days to claim, half a day left over
     await travelTo(stakedAt + 8.5 * SECONDS_PER_DAY);
-    console.log("\nTime traveled in days", 8.5);
 
     const before = await rewardsBalance();
-    const tx = await program.methods.claimRewards().accountsPartial(rewardAccounts(nft)).rpc();
-    console.log("Your transaction signature", tx);
-    expect((await rewardsBalance()) - before).to.equal(daysOfRewards(8));
+    await program.methods.claimRewards().accountsPartial(rewardAccounts(nft)).rpc();
+    const gained = (await rewardsBalance()) - before;
+    expect(gained).to.equal(daysOfRewards(8));
+    console.log(`      8.5 days in: claimed ${gained / 1e6} tokens (8 days)`);
 
     // Still staked and frozen; only the claim point moved, by whole days
     const asset = await fetchAsset(nft);
@@ -234,7 +240,7 @@ describe("nft-staking-core", () => {
     expect(attribute(attributes, "staked_at")).to.equal(String(stakedAt));
     expect(attribute(attributes, "last_claimed_at")).to.equal(String(stakedAt + 8 * SECONDS_PER_DAY));
     expect(asset.freezeDelegate?.frozen).to.equal(true);
-    console.log("User rewards balance", (await rewardsBalance()) / 1e6);
+    expect(await totalStaked()).to.equal("2");
   });
 
   it("Can't claim again until another full day has passed", async () => {
@@ -245,12 +251,12 @@ describe("nft-staking-core", () => {
     // 10.2 days in. Counting from the last claim (day 8) that is 2 whole days,
     // which shows the half day left over at the claim was kept
     await travelTo(stakedAt + 10.2 * SECONDS_PER_DAY);
-    console.log("\nTime traveled in days", 10.2);
 
     const before = await rewardsBalance();
-    const tx = await program.methods.unstake().accountsPartial(rewardAccounts(nft)).rpc();
-    console.log("Your transaction signature", tx);
-    expect((await rewardsBalance()) - before).to.equal(daysOfRewards(2));
+    await program.methods.unstake().accountsPartial(rewardAccounts(nft)).rpc();
+    const gained = (await rewardsBalance()) - before;
+    expect(gained).to.equal(daysOfRewards(2));
+    console.log(`      10.2 days in: unstaked for ${gained / 1e6} tokens (2 days)`);
 
     const asset = await fetchAsset(nft);
     const attributes = asset.attributes?.attributeList;
@@ -259,7 +265,7 @@ describe("nft-staking-core", () => {
     expect(attribute(attributes, "last_claimed_at")).to.equal("0");
     expect(asset.freezeDelegate?.frozen).to.equal(false);
     expect(asset.burnDelegate).to.be.undefined;
-    console.log("User rewards balance", (await rewardsBalance()) / 1e6);
+    expect(await totalStaked()).to.equal("1");
   });
 
   it("Can't claim from an NFT that isn't staked", async () => {
@@ -273,14 +279,20 @@ describe("nft-staking-core", () => {
   it("Burn a staked NFT for the bonus", async () => {
     // Staked about 10.2 days ago and never claimed: 10 days of rewards plus the bonus
     const before = await rewardsBalance();
-    const tx = await program.methods.burnStakedNft().accountsPartial(rewardAccounts(burnNft)).rpc();
-    console.log("\nYour transaction signature", tx);
-    expect((await rewardsBalance()) - before).to.equal(daysOfRewards(10 + BURN_BONUS_DAYS));
+    await program.methods.burnStakedNft().accountsPartial(rewardAccounts(burnNft)).rpc();
+    const gained = (await rewardsBalance()) - before;
+    expect(gained).to.equal(daysOfRewards(10 + BURN_BONUS_DAYS));
+    console.log(`      10.2 days in: burned for ${gained / 1e6} tokens (10 days + ${BURN_BONUS_DAYS} bonus days)`);
 
     // Metaplex Core leaves a burned asset as one byte, Key::Uninitialized
     const info = await provider.connection.getAccountInfo(burnNft);
-    expect(info === null || (info.data.length === 1 && info.data[0] === 0)).to.equal(true);
-    console.log("User rewards balance", (await rewardsBalance()) / 1e6);
+    expect(info!.data.length).to.equal(1);
+    expect(info!.data[0]).to.equal(0);
+    // It left the collection and the staked count
+    const coll = await fetchCollection();
+    expect(coll.numMinted).to.equal(2);
+    expect(coll.currentSize).to.equal(1);
+    expect(await totalStaked()).to.equal("0");
   });
 
   it("Stake the NFT again", async () => {
@@ -293,6 +305,7 @@ describe("nft-staking-core", () => {
     expect(attribute(attributes, "last_claimed_at")).to.equal(attribute(attributes, "staked_at"));
     expect(asset.freezeDelegate?.frozen).to.equal(true);
     expect(asset.burnDelegate?.authority.type).to.equal("UpdateAuthority");
+    expect(await totalStaked()).to.equal("1");
   });
 
   it("Can't burn before the freeze period ends", async () => {

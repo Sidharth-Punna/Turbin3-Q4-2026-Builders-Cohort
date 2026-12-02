@@ -10,7 +10,7 @@ use mpl_core::{
 use crate::constants::{BURN_BONUS_DAYS, LAST_CLAIMED_AT, STAKED, STAKED_AT};
 use crate::state::Config;
 use crate::errors::StakingError;
-use crate::utils::{attribute_value, full_days_since, mint_rewards, parse_timestamp, verify_asset};
+use crate::utils::{adjust_total_staked, attribute_value, full_days_since, mint_rewards, parse_timestamp, verify_asset};
 
 #[derive(Accounts)]
 pub struct BurnStakedNft<'info> {
@@ -101,6 +101,16 @@ impl<'info> BurnStakedNft<'info> {
             .authority(Some(&self.update_authority.to_account_info()))
             .system_program(Some(&self.system_program.to_account_info()))
             .invoke_signed(&[signer_seeds])?;
+
+        adjust_total_staked(
+            -1,
+            &self.collection,
+            &self.update_authority,
+            &self.user,
+            &self.system_program,
+            &self.mpl_core_program,
+            signer_seeds,
+        )?;
 
         // Pay out the rewards not claimed yet plus the burn bonus
         let days = unclaimed_days
